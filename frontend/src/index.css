@@ -1,0 +1,6 @@
+@import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500..900&family=Roboto+Mono:wght@400;500&family=Roboto:wght@400;500;700&display=swap');
+:root { font-family: Roboto, sans-serif; color:#303632; background:#F3F4F1; font-synthesis:none; text-rendering:optimizeLegibility; }
+* { box-sizing:border-box; }
+body { margin:0; min-width:320px; min-height:100vh; }
+button,input,textarea,select { font:inherit; }
+button { cursor:pointer; }
