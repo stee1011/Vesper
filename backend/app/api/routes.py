@@ -1,8 +1,9 @@
 import json
 import asyncio
+import hmac
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 from sqlalchemy import select
 import httpx
 
@@ -10,12 +11,13 @@ from ..core.config import settings
 from ..core.dependencies import get_current_user
 from ..core.security import hash_password, verify_password, create_access_token
 from ..core.persona import SYSTEM_INSTRUCTIONS
-from ..models.database import get_db, User, Conversation, Message, UserSettings
+from ..core.multimodal import build_multimodal_content
+from ..models.database import get_db, User, Conversation, Message, MessageAttachment, UserSettings, PremiumEntitlement
 from ..schemas.schemas import (
     RegisterRequest, LoginRequest, TokenResponse, UserResponse,
-    ConversationCreate, ConversationUpdate, ConversationResponse,
+    ConversationCreate, ConversationUpdate, ConversationModelUpdate, ConversationResponse,
     MessageCreate, MessageUpdate, MessageResponse, SettingsResponse,
-    SettingsUpdate, ChangePasswordRequest,
+    SettingsUpdate, PremiumUnlockRequest, ChangePasswordRequest,
 )
 
 router = APIRouter()
@@ -26,6 +28,24 @@ def owned_conversation(db: Session, conversation_id: int, user: User) -> Convers
     if not conversation or conversation.user_id != user.id:
         raise HTTPException(status_code=404, detail="Conversation not found")
     return conversation
+
+
+def premium_enabled(db: Session, user: User) -> bool:
+    return db.get(PremiumEntitlement, user.id) is not None
+
+
+def validate_model_access(model: str, db: Session, user: User) -> None:
+    if model not in {settings.nvidia_model, settings.premium_model}:
+        raise HTTPException(status_code=400, detail="Unsupported model")
+    if model == settings.premium_model and not premium_enabled(db, user):
+        raise HTTPException(status_code=403, detail="Unlock premium access before selecting this model")
+
+
+def create_message_attachments(payload: MessageCreate) -> list[MessageAttachment]:
+    return [
+        MessageAttachment(name=item.name, media_type=item.media_type, data_url=item.data_url)
+        for item in payload.attachments
+    ]
 
 
 @router.post("/auth/register", response_model=UserResponse)
@@ -82,9 +102,37 @@ def conversations(db: Session = Depends(get_db), user: User = Depends(get_curren
     return db.scalars(select(Conversation).where(Conversation.user_id == user.id).order_by(Conversation.updated_at.desc())).all()
 
 
+@router.get("/models")
+def models(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    unlocked = premium_enabled(db, user)
+    return {
+        "premium_enabled": unlocked,
+        "premium_configured": bool(settings.premium_access_code),
+        "models": [
+            {"id": settings.nvidia_model, "name": "Inkling 2 Mini", "tier": "standard"},
+            {"id": settings.premium_model, "name": "Step 5 Preview", "tier": "premium"},
+        ],
+    }
+
+
+@router.post("/premium/unlock")
+def unlock_premium(payload: PremiumUnlockRequest, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    if not settings.premium_access_code:
+        raise HTTPException(status_code=503, detail="Premium access is not configured on the server")
+    if not hmac.compare_digest(payload.code.encode("utf-8"), settings.premium_access_code.encode("utf-8")):
+        raise HTTPException(status_code=403, detail="That access code is not valid")
+    if not premium_enabled(db, user):
+        db.add(PremiumEntitlement(user_id=user.id))
+        db.commit()
+    return {"premium_enabled": True}
+
+
 @router.post("/conversations", response_model=ConversationResponse)
 def create_conversation(payload: ConversationCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    conversation = Conversation(user_id=user.id, title=payload.title)
+    settings_row = db.scalar(select(UserSettings).where(UserSettings.user_id == user.id))
+    model = payload.model or (settings_row.preferred_model if settings_row else settings.nvidia_model)
+    validate_model_access(model, db, user)
+    conversation = Conversation(user_id=user.id, title=payload.title, model=model)
     db.add(conversation)
     db.commit()
     db.refresh(conversation)
@@ -105,6 +153,26 @@ def rename_conversation(conversation_id: int, payload: ConversationUpdate, db: S
     return conversation
 
 
+@router.patch("/conversations/{conversation_id}/model", response_model=ConversationResponse)
+def update_conversation_model(
+    conversation_id: int,
+    payload: ConversationModelUpdate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    conversation = owned_conversation(db, conversation_id, user)
+    validate_model_access(payload.model, db, user)
+    conversation.model = payload.model
+    settings_row = db.scalar(select(UserSettings).where(UserSettings.user_id == user.id))
+    if not settings_row:
+        settings_row = UserSettings(user_id=user.id)
+        db.add(settings_row)
+    settings_row.preferred_model = payload.model
+    db.commit()
+    db.refresh(conversation)
+    return conversation
+
+
 @router.delete("/conversations/{conversation_id}")
 def delete_conversation(conversation_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     conversation = owned_conversation(db, conversation_id, user)
@@ -116,13 +184,27 @@ def delete_conversation(conversation_id: int, db: Session = Depends(get_db), use
 @router.get("/conversations/{conversation_id}/messages", response_model=list[MessageResponse])
 def messages(conversation_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     owned_conversation(db, conversation_id, user)
-    return db.scalars(select(Message).where(Message.conversation_id == conversation_id).order_by(Message.id.asc())).all()
+    return db.scalars(
+        select(Message)
+        .options(selectinload(Message.attachments))
+        .where(Message.conversation_id == conversation_id)
+        .order_by(Message.id.asc())
+    ).all()
 
 
 @router.post("/conversations/{conversation_id}/messages", response_model=MessageResponse)
 def add_message(conversation_id: int, payload: MessageCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    owned_conversation(db, conversation_id, user)
-    message = Message(conversation_id=conversation_id, role="user", content=payload.content)
+    conversation = owned_conversation(db, conversation_id, user)
+    if payload.attachments:
+        if conversation.model not in {settings.nvidia_model, settings.premium_model}:
+            raise HTTPException(status_code=400, detail="The selected model does not support image input")
+        validate_model_access(conversation.model, db, user)
+    message = Message(
+        conversation_id=conversation_id,
+        role="user",
+        content=payload.content,
+        attachments=create_message_attachments(payload),
+    )
     db.add(message)
     db.commit()
     db.refresh(message)
@@ -173,7 +255,10 @@ def update_settings(payload: SettingsUpdate, db: Session = Depends(get_db), user
     if not record:
         record = UserSettings(user_id=user.id)
         db.add(record)
-    for field, value in payload.model_dump(exclude_none=True).items():
+    updates = payload.model_dump(exclude_none=True)
+    if "preferred_model" in updates:
+        validate_model_access(updates["preferred_model"], db, user)
+    for field, value in updates.items():
         setattr(record, field, value)
     db.commit()
     db.refresh(record)
@@ -183,7 +268,19 @@ def update_settings(payload: SettingsUpdate, db: Session = Depends(get_db), user
 @router.post("/conversations/{conversation_id}/stream")
 async def stream_message(conversation_id: int, payload: MessageCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     conversation = owned_conversation(db, conversation_id, user)
-    user_message = Message(conversation_id=conversation_id, role="user", content=payload.content)
+    settings_row = db.scalar(select(UserSettings).where(UserSettings.user_id == user.id))
+    model = conversation.model if conversation.model else (settings_row.preferred_model if settings_row else settings.nvidia_model)
+    if payload.attachments and model not in {settings.nvidia_model, settings.premium_model}:
+        raise HTTPException(status_code=400, detail="The selected model does not support image input")
+    if payload.attachments:
+        validate_model_access(model, db, user)
+
+    user_message = Message(
+        conversation_id=conversation_id,
+        role="user",
+        content=payload.content,
+        attachments=create_message_attachments(payload),
+    )
     db.add(user_message)
     db.flush()
     assistant = Message(conversation_id=conversation_id, role="assistant", content="", reasoning_content="", status="streaming")
@@ -192,28 +289,55 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
     db.refresh(assistant)
 
     if conversation.title == "New conversation":
-        conversation.title = payload.content.strip().replace("\n", " ")[:60]
+        title = payload.content.strip().replace("\n", " ")[:60]
+        conversation.title = title or "Image message"
         db.commit()
 
-    history = db.scalars(select(Message).where(Message.conversation_id == conversation_id).order_by(Message.id.asc())).all()
-    model_messages = [
-        {"role": "system", "content": SYSTEM_INSTRUCTIONS},
-        *[
-            {"role": m.role, "content": m.content}
-            for m in history
-            if m.status != "streaming" or m.id != assistant.id
-        ],
-    ]
-    settings_row = db.scalar(select(UserSettings).where(UserSettings.user_id == user.id))
-    model = conversation.model if conversation.model else (settings_row.preferred_model if settings_row else settings.nvidia_model)
+    history = db.scalars(
+        select(Message)
+        .options(selectinload(Message.attachments))
+        .where(Message.conversation_id == conversation_id)
+        .order_by(Message.id.asc())
+    ).all()
+    recent_image_ids = {
+        attachment.id
+        for message in history
+        for attachment in message.attachments
+    }
+    recent_image_ids = set(sorted(recent_image_ids)[-8:])
+    model_messages = [{"role": "system", "content": SYSTEM_INSTRUCTIONS}]
+    for message in history:
+        if message.status == "streaming" and message.id == assistant.id:
+            continue
+        message_attachments = [
+            attachment for attachment in message.attachments
+            if attachment.id in recent_image_ids
+        ]
+        message_content = message.content
+        if message.role == "user" and message.attachments:
+            if len(message_attachments) != len(message.attachments):
+                omitted_note = "[Some older images were omitted from the model context to limit request size.]"
+                message_content = f"{message_content}\n\n{omitted_note}".strip()
+            message_content = build_multimodal_content(
+                message_content,
+                [attachment.data_url for attachment in message_attachments],
+            )
+        item = {"role": message.role, "content": message_content}
+        if model == settings.premium_model and message.role == "assistant" and message.reasoning_content:
+            item["reasoning_content"] = message.reasoning_content
+        model_messages.append(item)
 
     async def event_stream():
         content_parts = []
         reasoning_parts = []
         interrupted = False
+        truncated = False
+        failure_message = ""
+        truncation_message = "The model reached its output-token limit before completing a final answer. Increase Max tokens in Settings and try again."
         try:
             if not settings.nvidia_api_key:
-                yield "event: error\ndata: NVIDIA_API_KEY is not configured on the server\n\n"
+                failure_message = "NVIDIA_API_KEY is not configured on the server."
+                yield f"event: error\ndata: {failure_message}\n\n"
                 assistant.status = "error"
                 db.commit()
                 return
@@ -222,19 +346,25 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                 "Accept": "text/event-stream",
                 "Content-Type": "application/json",
             }
+            configured_max_tokens = settings_row.max_tokens if settings_row else 1024
+            # Step 5 uses the output budget for reasoning as well as its final answer.
             body = {
                 "model": model,
                 "messages": model_messages,
                 "temperature": settings_row.temperature if settings_row else 1,
                 "top_p": settings_row.top_p if settings_row else 1,
-                "max_tokens": settings_row.max_tokens if settings_row else 1024,
+                "max_tokens": max(configured_max_tokens, 4096) if model == settings.premium_model else configured_max_tokens,
                 "stream": True,
-                "reasoning_effort": settings_row.reasoning_effort if settings_row else "high",
             }
+            if model == settings.premium_model:
+                body.update({"frequency_penalty": 0, "presence_penalty": 0})
+            else:
+                body["reasoning_effort"] = settings_row.reasoning_effort if settings_row else "high"
             async with httpx.AsyncClient(timeout=httpx.Timeout(120.0)) as client:
                 async with client.stream("POST", settings.nvidia_api_url, headers=headers, json=body) as response:
                     if response.status_code >= 400:
                         error_text = await response.aread()
+                        failure_message = f"The model provider rejected the request (HTTP {response.status_code}). Check the model and API configuration."
                         yield f"event: error\ndata: {error_text.decode('utf-8', 'replace')[:2000]}\n\n"
                         assistant.status = "error"
                         db.commit()
@@ -251,7 +381,8 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                                 payload = json.loads(data)
                             except json.JSONDecodeError:
                                 continue
-                            delta = payload.get("choices", [{}])[0].get("delta", {})
+                            choice = payload.get("choices", [{}])[0]
+                            delta = choice.get("delta", {})
                             reasoning = delta.get("reasoning_content")
                             content = delta.get("content")
                             if reasoning:
@@ -260,14 +391,29 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                             if content:
                                 content_parts.append(content)
                                 yield f"event: content\ndata: {json.dumps({'text': content})}\n\n"
-            assistant.status = "complete"
+                            if choice.get("finish_reason") == "length":
+                                truncated = True
+                                assistant.status = "error"
+                                yield f"event: error\ndata: {truncation_message}\n\n"
+                                break
+            if not truncated and not content_parts:
+                failure_message = "The model finished without a final answer. Please try again or increase Max tokens."
+                assistant.status = "error"
+                yield f"event: error\ndata: {failure_message}\n\n"
+            elif not truncated:
+                assistant.status = "complete"
         except asyncio.CancelledError:
             interrupted = True
         except (httpx.HTTPError, Exception) as exc:
+            failure_message = "The model provider request failed. Check the API connection and try again."
             yield f"event: error\ndata: {str(exc)[:2000]}\n\n"
             assistant.status = "error"
         finally:
             assistant.content = "".join(content_parts)
+            if truncated:
+                assistant.content = f"{assistant.content}\n\n{truncation_message}".strip()
+            elif failure_message and not assistant.content:
+                assistant.content = failure_message
             assistant.reasoning_content = "".join(reasoning_parts)
             if interrupted:
                 assistant.status = "interrupted"

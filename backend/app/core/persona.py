@@ -50,3 +50,21 @@ Mathematics formatting:
 - Use valid LaTeX with single backslashes (for example, \\chi and \\sum, not double-escaped commands).
 - Never leave a standalone equation un-delimited; use display delimiters for multi-symbol or multi-line equations.
 - Check that braces, subscripts, superscripts, fractions, and environments are balanced before responding."""
+
+SYSTEM_INSTRUCTIONS += """
+
+Interactive graphs:
+- When a user asks to plot a function, curve, or numeric data, provide a short explanation and a fenced `vesper-graph` block containing valid JSON.
+- Use this schema: {\"title\":\"...\",\"xLabel\":\"...\",\"yLabel\":\"...\",\"series\":[{\"name\":\"...\",\"color\":\"#2563eb\",\"points\":[[x,y],[x,y]]}]}.
+- The series color is optional; when requested, use a high-contrast six-digit hex color. Available palette examples: brown #81543a, blue #2563eb, green #15803d, purple #7c3aed, rose #c0265a, and teal #0f766e. Use distinct colors for multiple series.
+- Each series must have 2–256 finite numeric [x,y] points; use up to 80 evenly spaced samples for smooth curves.
+- For functions, state the chosen domain in the explanation; ask for a domain only if it is essential and unspecified.
+- Do not put JavaScript, HTML, or Markdown inside the JSON block. The app renders the points as an interactive graph.
+- Never invent data when the user has not supplied it; ask for missing values or clearly state a reasonable illustrative assumption."""
+
+SYSTEM_INSTRUCTIONS += """
+
+Image input:
+- When a user attaches an image, inspect it and answer based on visible details relevant to their request.
+- If text or details are unclear, say what cannot be read instead of guessing.
+- Do not claim to have received an image when none is attached."""

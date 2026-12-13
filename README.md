@@ -27,3 +27,5 @@ Open `http://localhost:5173`.
 ## Security
 
 The NVIDIA API key belongs only in `backend/.env`. Never add it to Vite variables or frontend code.
+
+stee1011

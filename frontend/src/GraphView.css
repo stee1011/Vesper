@@ -1,0 +1,364 @@
+.graph-card {
+  margin: 14px 0;
+  padding: 18px;
+  overflow: hidden;
+  border: 1px solid var(--chat-line);
+  border-radius: 20px;
+  background: linear-gradient(145deg, #fff, #fdfbf9);
+  color: var(--chat-text);
+  box-shadow: 0 8px 26px rgba(62, 43, 30, 0.07), 0 1px 3px rgba(62, 43, 30, 0.04);
+}
+
+.graph-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.graph-heading h3 {
+  margin: 0;
+  color: var(--chat-title);
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.graph-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.graph-controls button {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  border: 1px solid var(--chat-line);
+  border-radius: 13px;
+  background: #fff;
+  color: var(--chat-accent);
+  transition: background 180ms ease, transform 220ms var(--chat-motion);
+}
+
+.graph-controls button:hover {
+  background: #f7f1eb;
+}
+
+.graph-controls button:active {
+  transform: scale(0.96);
+}
+
+.graph-controls button:focus-visible,
+.graph-series button:focus-visible,
+.graph-values summary:focus-visible {
+  outline: 2px solid rgba(154, 104, 71, 0.55);
+  outline-offset: 2px;
+}
+
+.graph-controls > span {
+  min-width: 42px;
+  color: var(--chat-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.graph-series {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 7px;
+  margin-bottom: 10px;
+  position: relative;
+  z-index: 2;
+}
+
+.graph-series-item {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.graph-series-toggle {
+  display: inline-flex;
+  min-height: 36px;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid var(--chat-line);
+  border-radius: 999px;
+  background: #fff;
+  padding: 0 11px;
+  color: var(--chat-text);
+  font-size: 12px;
+  transition: opacity 180ms ease, background 180ms ease;
+}
+
+.graph-series-toggle[aria-pressed="true"] {
+  background: #f6eee7;
+  border-color: rgba(129, 84, 58, 0.25);
+}
+
+.graph-series-toggle.is-hidden {
+  opacity: 0.52;
+}
+
+.graph-series-toggle > span {
+  width: 9px;
+  height: 9px;
+  flex: 0 0 9px;
+  border-radius: 50%;
+}
+
+.graph-color-picker {
+  position: relative;
+}
+
+.graph-color-trigger {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border: 1px solid var(--chat-line);
+  border-radius: 50%;
+  background: var(--chat-surface);
+  color: var(--chat-accent);
+  transition: background 180ms ease, transform 220ms var(--chat-motion);
+}
+
+.graph-color-trigger:hover {
+  background: var(--chat-accent-soft);
+}
+
+.graph-color-trigger:active {
+  transform: scale(0.95);
+}
+
+.graph-color-options {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 6px);
+  left: 0;
+  display: grid;
+  grid-template-columns: repeat(3, 40px);
+  gap: 4px;
+  border: 1px solid var(--chat-line);
+  border-radius: 15px;
+  background: var(--chat-surface);
+  padding: 7px;
+  box-shadow: 0 8px 24px rgba(62, 43, 30, 0.15);
+}
+
+.graph-color-options button {
+  display: grid;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  padding: 0;
+}
+
+.graph-color-options button[aria-pressed="true"] {
+  outline: 2px solid var(--chat-accent);
+  outline-offset: -2px;
+  background: var(--chat-accent-soft);
+}
+
+.graph-color-options button > span {
+  width: 18px;
+  height: 18px;
+  border: 1px solid rgba(43, 29, 20, 0.16);
+  border-radius: 50%;
+}
+
+.graph-plot-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.graph-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+  touch-action: pan-y;
+}
+
+.graph-plot-bg {
+  fill: #fffdfa;
+}
+
+.graph-grid-line {
+  stroke: rgba(114, 81, 61, 0.12);
+  stroke-width: 1;
+}
+
+.graph-axis-line {
+  stroke: rgba(114, 81, 61, 0.42);
+  stroke-width: 1.2;
+}
+
+.graph-tick-label,
+.graph-axis-label {
+  fill: #8a817a;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 12px;
+}
+
+.graph-axis-label {
+  fill: #72513d;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.graph-line {
+  fill: none;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.graph-hover-point {
+  fill: #fff;
+  stroke: var(--chat-accent);
+  stroke-width: 3;
+  vector-effect: non-scaling-stroke;
+}
+
+.graph-tooltip {
+  position: absolute;
+  z-index: 1;
+  display: grid;
+  gap: 2px;
+  min-width: 112px;
+  transform: translate(-50%, calc(-100% - 10px));
+  border: 1px solid rgba(114, 81, 61, 0.18);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.96);
+  padding: 8px 10px;
+  color: var(--chat-text);
+  box-shadow: 0 5px 16px rgba(62, 43, 30, 0.12);
+  font-size: 11px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.graph-tooltip strong {
+  color: var(--chat-title);
+  font-size: 12px;
+}
+
+.graph-values {
+  margin-top: 9px;
+  color: var(--chat-muted);
+  font-size: 12px;
+}
+
+.graph-values summary {
+  width: fit-content;
+  min-height: 36px;
+  align-content: center;
+  color: var(--chat-accent);
+  cursor: pointer;
+}
+
+.graph-tables {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  max-height: 240px;
+  overflow: auto;
+  margin-top: 8px;
+}
+
+.graph-tables table {
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.graph-tables caption {
+  padding: 5px;
+  color: var(--chat-title);
+  font-weight: 600;
+  text-align: left;
+}
+
+.graph-tables th,
+.graph-tables td {
+  border-bottom: 1px solid var(--chat-line);
+  padding: 5px 8px;
+  text-align: right;
+}
+
+.graph-tables th {
+  color: var(--chat-title);
+  font-weight: 600;
+}
+
+.graph-error {
+  margin: 14px 0;
+  border: 1px solid rgba(154, 104, 71, 0.2);
+  border-radius: 16px;
+  background: #fffaf6;
+  padding: 15px;
+  color: var(--chat-text);
+}
+
+.graph-error strong {
+  color: var(--chat-title);
+}
+
+.graph-error p {
+  margin: 5px 0 10px;
+  color: var(--chat-muted);
+}
+
+.graph-error summary {
+  color: var(--chat-accent);
+  cursor: pointer;
+}
+
+.graph-error pre {
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 480px) {
+  .graph-card {
+    padding: 12px;
+  }
+
+  .graph-heading {
+    align-items: flex-start;
+  }
+
+  .graph-heading h3 {
+    padding-top: 10px;
+    font-size: 14px;
+  }
+
+  .graph-controls {
+    gap: 3px;
+  }
+
+  .graph-controls button {
+    width: 40px;
+    height: 40px;
+    border-radius: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .graph-controls button,
+  .graph-series button {
+    transition: none;
+  }
+}

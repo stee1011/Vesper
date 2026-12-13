@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
-import { ChevronDown, ChevronLeft, Copy, Edit3, LogOut, Menu, MessageSquare, MoreHorizontal, Paperclip, Plus, Search, Send, Settings, Square, ThumbsDown, ThumbsUp, Trash2, UserRound, X } from 'lucide-react'
+import { useEffect, useRef, useState, type ChangeEvent } from 'react'
+import { ChevronDown, ChevronLeft, Copy, Crown, Edit3, FileText, Image as ImageIcon, LockKeyhole, LogOut, Menu, MessageSquare, Mic, MoreHorizontal, Paperclip, Plus, Search, Send, Settings, Sparkles, Square, ThumbsDown, ThumbsUp, Trash2, UserRound, Video, X } from 'lucide-react'
+import GraphView from './GraphView.tsx'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
@@ -10,9 +11,29 @@ import './refinements.css'
 
 const API = '/api'
 type Conversation = { id: number; title: string; model: string; created_at: string; updated_at: string }
-type Message = { id: number; role: 'user' | 'assistant'; content: string; reasoning_content: string; status: string; created_at: string }
+type ImageAttachment = { id?: number; name: string; media_type: string; data_url: string }
+type PendingImage = { id: string; file: File; previewUrl: string }
+type Message = { id: number; role: 'user' | 'assistant'; content: string; reasoning_content: string; status: string; created_at: string; attachments?: ImageAttachment[] }
 type User = { id: number; username: string; email: string }
+type ModelOption = { id: string; name: string; tier: 'standard' | 'premium' }
+type ModelCatalog = { premium_enabled: boolean; premium_configured: boolean; models: ModelOption[] }
+const PREMIUM_MODEL_ID = 'stepfun-ai/step-5-preview'
+const SUPPORTED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
+const MAX_IMAGE_COUNT = 4
+const MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024
+const MAX_TOTAL_IMAGE_SIZE_BYTES = 12 * 1024 * 1024
 const authStory = 'Ideas often begin as fragments: a question, a stubborn problem, a note worth keeping. Vesper gives them room to become something clearer.'
+
+function readImageAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => typeof reader.result === 'string'
+      ? resolve(reader.result)
+      : reject(new Error(`Could not read ${file.name} as an image`))
+    reader.onerror = () => reject(reader.error || new Error(`Could not read ${file.name}`))
+    reader.readAsDataURL(file)
+  })
+}
 
 function api(path: string, token: string, options: RequestInit = {}) {
   return fetch(`${API}${path}`, {
@@ -241,12 +262,31 @@ function MessageView({ message, onCopy, onEdit, onDelete }: { message: Message; 
           rehypePlugins={[[rehypeKatex, { throwOnError: false, errorColor: '#9a6247' }]]}
           components={{
           code({ className, children, ...props }) {
-            const match = /language-(\w+)/.exec(className || '')
+            const match = /language-([\w-]+)/.exec(className || '')
             const text = String(children).replace(/\n$/, '')
+            if (match && ['vesper-graph', 'graph', 'plot'].includes(match[1].toLowerCase())) {
+              return message.status === 'streaming'
+                ? <div className="graph-pending" role="status">Preparing interactive graph…</div>
+                : <GraphView source={text} />
+            }
             return match ? <div className="code-block"><div className="code-toolbar"><span>{match[1]}</span><button onClick={() => navigator.clipboard.writeText(text)}><Copy size={13} /> Copy</button></div><pre><code className={className} {...props}>{children}</code></pre></div> : <code className="inline-code" {...props}>{children}</code>
           }
         }}>{normalizeMathDelimiters(message.content, message.status === 'streaming')}</ReactMarkdown>
-      ) : <div className="user-text">{message.content}</div>}
+      ) : (
+        <div className="user-content">
+          {message.content && <div className="user-text">{message.content}</div>}
+          {!!message.attachments?.length && (
+            <div className="message-attachments" aria-label="Attached images">
+              {message.attachments.map(attachment => (
+                <figure key={attachment.id || `${attachment.name}-${attachment.data_url.slice(-16)}`}>
+                  <img src={attachment.data_url} alt={attachment.name} loading="lazy" />
+                  <figcaption>{attachment.name}</figcaption>
+                </figure>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       {message.status === 'streaming' && <span className="stream-cursor" />}
       {message.role === 'assistant' && message.status !== 'streaming' && <div className="message-actions"><button title="Copy" onClick={onCopy}><Copy size={14} /></button><button title="Good response" className={feedback === 'up' ? 'selected' : ''} onClick={() => setFeedback('up')}><ThumbsUp size={14} /></button><button title="Poor response" className={feedback === 'down' ? 'selected' : ''} onClick={() => setFeedback('down')}><ThumbsDown size={14} /></button></div>}
       {message.role === 'user' && <div className="message-actions user-actions"><button title="Edit and resend" onClick={onEdit}><Edit3 size={14} /></button><button title="Delete" onClick={onDelete}><Trash2 size={14} /></button></div>}
@@ -261,14 +301,30 @@ function App() {
   const [activeId, setActiveId] = useState<number | null>(null)
   const [messages, setMessages] = useState<Message[]>([])
   const [input, setInput] = useState('')
+  const [pendingImages, setPendingImages] = useState<PendingImage[]>([])
+  const [attachmentMenuOpen, setAttachmentMenuOpen] = useState(false)
+  const [attachmentError, setAttachmentError] = useState('')
   const [streaming, setStreaming] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [search, setSearch] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settings, setSettings] = useState({ preferred_model: 'thinkingmachines/inkling-2-mini', temperature: 1, top_p: 1, max_tokens: 1024, reasoning_effort: 'high', theme: 'light' })
+  const [modelCatalog, setModelCatalog] = useState<ModelCatalog>({ premium_enabled: false, premium_configured: false, models: [] })
+  const [modelMenuOpen, setModelMenuOpen] = useState(false)
+  const [unlockPanelOpen, setUnlockPanelOpen] = useState(false)
+  const [unlockCode, setUnlockCode] = useState('')
+  const [unlockError, setUnlockError] = useState('')
+  const [modelError, setModelError] = useState('')
+  const [modelBusy, setModelBusy] = useState(false)
+  const [unlockBusy, setUnlockBusy] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
+  const modelPickerRef = useRef<HTMLDivElement>(null)
+  const attachmentPickerRef = useRef<HTMLDivElement>(null)
+  const imageInputRef = useRef<HTMLInputElement>(null)
+  const textInputRef = useRef<HTMLInputElement>(null)
   const shouldAutoScrollRef = useRef(true)
+  const sendingRef = useRef(false)
   const temporaryMessageId = useRef(-1)
 
   useEffect(() => {
@@ -286,6 +342,38 @@ function App() {
     api('/settings', token).then(r => r.ok ? r.json() : null).then(v => v && setSettings(v))
   }, [token])
   useEffect(() => {
+    if (!token) return
+    let cancelled = false
+    api('/models', token)
+      .then(async response => {
+        if (!response.ok) throw new Error('Could not load available models')
+        return response.json()
+      })
+      .then((catalog: ModelCatalog) => {
+        if (!cancelled) setModelCatalog(catalog)
+      })
+      .catch(() => {
+        if (!cancelled) setModelError('Could not load available models. Please try again.')
+      })
+    return () => { cancelled = true }
+  }, [token])
+  useEffect(() => {
+    if (!modelMenuOpen) return
+    const closeOnOutsideClick = (event: PointerEvent) => {
+      if (modelPickerRef.current && !modelPickerRef.current.contains(event.target as Node)) setModelMenuOpen(false)
+    }
+    window.addEventListener('pointerdown', closeOnOutsideClick)
+    return () => window.removeEventListener('pointerdown', closeOnOutsideClick)
+  }, [modelMenuOpen])
+  useEffect(() => {
+    if (!attachmentMenuOpen) return
+    const closeOnOutsideClick = (event: PointerEvent) => {
+      if (attachmentPickerRef.current && !attachmentPickerRef.current.contains(event.target as Node)) setAttachmentMenuOpen(false)
+    }
+    window.addEventListener('pointerdown', closeOnOutsideClick)
+    return () => window.removeEventListener('pointerdown', closeOnOutsideClick)
+  }, [attachmentMenuOpen])
+  useEffect(() => {
     if (!shouldAutoScrollRef.current) return
     bottomRef.current?.scrollIntoView({ behavior: streaming ? 'auto' : 'smooth', block: 'end' })
   }, [messages, streaming])
@@ -301,7 +389,7 @@ function App() {
     if (res.ok) setMessages(await res.json())
   }
   async function newChat() {
-    const res = await api('/conversations', token, { method: 'POST', body: JSON.stringify({ title: 'New conversation' }) })
+    const res = await api('/conversations', token, { method: 'POST', body: JSON.stringify({ title: 'New conversation', model: settings.preferred_model }) })
     if (!res.ok) return
     const conversation = await res.json()
     shouldAutoScrollRef.current = true
@@ -320,29 +408,120 @@ function App() {
     if (activeId === id) { setActiveId(null); setMessages([]) }
   }
 
+  function handleImageSelection(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.currentTarget.files || [])
+    event.currentTarget.value = ''
+    setAttachmentError('')
+
+    let totalBytes = pendingImages.reduce((total, image) => total + image.file.size, 0)
+    const accepted: PendingImage[] = []
+    let error = ''
+    for (const file of files) {
+      if (file.name.length > 255) {
+        error = 'Image filenames must be 255 characters or fewer.'
+        continue
+      }
+      if (!SUPPORTED_IMAGE_TYPES.has(file.type)) {
+        error = `${file.name} is not a supported image. Use JPG, PNG, WEBP, or GIF.`
+        continue
+      }
+      if (!file.size || file.size > MAX_IMAGE_SIZE_BYTES) {
+        error = `${file.name} must be smaller than 5 MB.`
+        continue
+      }
+      if (pendingImages.length + accepted.length >= MAX_IMAGE_COUNT) {
+        error = `Attach up to ${MAX_IMAGE_COUNT} images per message.`
+        continue
+      }
+      if (totalBytes + file.size > MAX_TOTAL_IMAGE_SIZE_BYTES) {
+        error = 'Combined images must be smaller than 12 MB.'
+        continue
+      }
+      totalBytes += file.size
+      const previewUrl = URL.createObjectURL(file)
+      accepted.push({ id: previewUrl, file, previewUrl })
+    }
+
+    if (accepted.length) {
+      setPendingImages(current => [...current, ...accepted])
+      setAttachmentMenuOpen(false)
+    }
+    if (error) setAttachmentError(error)
+  }
+
+  async function handleTextSelection(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0]
+    event.currentTarget.value = ''
+    if (!file) return
+    setAttachmentError('')
+    if (file.size > 200_000) {
+      setAttachmentError('Text and code files must be smaller than 200 KB.')
+      return
+    }
+    try {
+      const text = await file.text()
+      setInput(value => `${value}${value ? '\n' : ''}\`\`\`\n${text}\n\`\`\``)
+      setAttachmentMenuOpen(false)
+    } catch (error) {
+      setAttachmentError(error instanceof Error ? `Could not read ${file.name}: ${error.message}` : `Could not read ${file.name}.`)
+    }
+  }
+
+  function removePendingImage(id: string) {
+    const image = pendingImages.find(item => item.id === id)
+    if (image) URL.revokeObjectURL(image.previewUrl)
+    setPendingImages(current => current.filter(item => item.id !== id))
+    setAttachmentError('')
+  }
+
   async function send(text = input) {
     const content = text.trim()
-    if (!content || streaming) return
+    const images = pendingImages
+    if ((!content && !images.length) || sendingRef.current) return
+    sendingRef.current = true
+    setStreaming(true)
+    setAttachmentError('')
     shouldAutoScrollRef.current = true
     let id = activeId
-    if (!id) {
-      const res = await api('/conversations', token, { method: 'POST', body: JSON.stringify({ title: 'New conversation' }) })
-      if (!res.ok) return
-      const conversation = await res.json(); id = conversation.id
-      setActiveId(id); setConversations(v => [conversation, ...v])
-    }
-    setInput('')
-    const now = new Date().toISOString()
-    const userMessageId = temporaryMessageId.current--
-    const assistantMessageId = temporaryMessageId.current--
-    setMessages(v => [...v, { id: userMessageId, role: 'user', content, status: 'complete', reasoning_content: '', created_at: now }])
-    setStreaming(true)
-    const assistant: Message = { id: assistantMessageId, role: 'assistant', content: '', reasoning_content: '', status: 'streaming', created_at: now }
-    setMessages(v => [...v, assistant])
-    const controller = new AbortController(); abortRef.current = controller
+    let assistantId: number | null = null
     let completed = false
+    let failureMessage = ''
     try {
-      const res = await fetch(`${API}/conversations/${id}/stream`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ content }), signal: controller.signal })
+      const attachments = await Promise.all(images.map(async image => ({
+        name: image.file.name,
+        media_type: image.file.type,
+        data_url: await readImageAsDataUrl(image.file),
+      })))
+
+      if (!id) {
+        const conversationResponse = await api('/conversations', token, { method: 'POST', body: JSON.stringify({ title: 'New conversation', model: settings.preferred_model }) })
+        if (!conversationResponse.ok) throw new Error(await conversationResponse.text() || 'Unable to create a conversation')
+        const conversation: Conversation = await conversationResponse.json()
+        id = conversation.id
+        setActiveId(id)
+        setConversations(current => [conversation, ...current])
+      }
+
+      const now = new Date().toISOString()
+      const userMessageId = temporaryMessageId.current--
+      assistantId = temporaryMessageId.current--
+      const assistant: Message = { id: assistantId, role: 'assistant', content: '', reasoning_content: '', status: 'streaming', created_at: now }
+      setMessages(current => [...current,
+        { id: userMessageId, role: 'user', content, attachments, status: 'complete', reasoning_content: '', created_at: now },
+        assistant,
+      ])
+      setInput('')
+      setPendingImages([])
+      images.forEach(image => URL.revokeObjectURL(image.previewUrl))
+
+      const controller = new AbortController()
+      abortRef.current = controller
+      const res = await fetch(`${API}/conversations/${id}/stream`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ content, attachments }),
+        signal: controller.signal,
+      })
       if (!res.ok || !res.body) throw new Error(await res.text() || 'Unable to reach Vesper')
       const reader = res.body.getReader(); const decoder = new TextDecoder(); let buffer = ''
       while (true) {
@@ -367,12 +546,22 @@ function App() {
         }
       }
     } catch (err) {
-      if (!(err instanceof DOMException && err.name === 'AbortError')) setMessages(v => v.map(m => m.id === assistant.id ? { ...m, content: m.content || `I couldn’t complete that request. ${err instanceof Error ? err.message : ''}`, status: 'error' } : m))
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        failureMessage = err instanceof Error ? err.message : 'Unexpected error while sending the message.'
+        if (assistantId === null) setAttachmentError(failureMessage)
+        else setMessages(v => v.map(m => m.id === assistantId ? { ...m, content: m.content || `I couldn’t complete that request. ${failureMessage}`, status: 'error' } : m))
+      }
     } finally {
-      setMessages(v => v.map(m => m.id === assistant.id ? { ...m, status: completed ? 'complete' : 'interrupted' } : m))
-      setStreaming(false); abortRef.current = null
-      api(`/conversations/${id}/messages`, token).then(r => r.ok ? r.json() : null).then(v => v && setMessages(v))
-      api('/conversations', token).then(r => r.ok ? r.json() : []).then(setConversations)
+      if (assistantId !== null) {
+        setMessages(v => v.map(m => m.id === assistantId ? { ...m, status: failureMessage ? 'error' : completed ? 'complete' : 'interrupted' } : m))
+        if (id !== null) {
+          api(`/conversations/${id}/messages`, token).then(r => r.ok ? r.json() : null).then(v => v && setMessages(v))
+          api('/conversations', token).then(r => r.ok ? r.json() : []).then(setConversations)
+        }
+      }
+      setStreaming(false)
+      abortRef.current = null
+      sendingRef.current = false
     }
   }
 
@@ -390,11 +579,78 @@ function App() {
     const res = await api('/settings', token, { method: 'PATCH', body: JSON.stringify(settings) })
     if (res.ok) setSettings(await res.json())
   }
-  function logout() { sessionStorage.removeItem('vesper-token'); sessionStorage.removeItem('vesper-user'); setToken(''); setUser(null) }
+  async function applyModelSelection(model: string) {
+    const option = modelCatalog.models.find(item => item.id === model)
+    if (!option) throw new Error('That model is unavailable')
+    if (activeId) {
+      const res = await api(`/conversations/${activeId}/model`, token, { method: 'PATCH', body: JSON.stringify({ model }) })
+      const result = await res.json()
+      if (!res.ok) throw new Error(result.detail || 'Could not change the conversation model')
+      setConversations(current => current.map(conversation => conversation.id === activeId ? result : conversation))
+    } else {
+      const res = await api('/settings', token, { method: 'PATCH', body: JSON.stringify({ preferred_model: model }) })
+      const result = await res.json()
+      if (!res.ok) throw new Error(result.detail || 'Could not change the default model')
+      setSettings(result)
+    }
+    setSettings(current => ({ ...current, preferred_model: model }))
+    setModelMenuOpen(false)
+    setUnlockPanelOpen(false)
+  }
+  async function selectModel(model: string) {
+    const option = modelCatalog.models.find(item => item.id === model)
+    if (!option) {
+      setModelError('That model is unavailable')
+      return
+    }
+    if (option.tier === 'premium' && !modelCatalog.premium_enabled) {
+      setUnlockPanelOpen(true)
+      setUnlockError('')
+      setModelError('')
+      return
+    }
+    setModelBusy(true)
+    setModelError('')
+    try {
+      await applyModelSelection(model)
+    } catch (error) {
+      setModelError(error instanceof Error ? error.message : 'Could not change the model')
+    } finally {
+      setModelBusy(false)
+    }
+  }
+  async function unlockPremium(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setUnlockBusy(true)
+    setUnlockError('')
+    try {
+      const res = await api('/premium/unlock', token, { method: 'POST', body: JSON.stringify({ code: unlockCode }) })
+      const result = await res.json()
+      if (!res.ok) throw new Error(result.detail || 'Could not unlock premium access')
+      setModelCatalog(current => ({ ...current, premium_enabled: true }))
+      await applyModelSelection(PREMIUM_MODEL_ID)
+      setUnlockCode('')
+    } catch (error) {
+      setUnlockError(error instanceof Error ? error.message : 'Could not unlock premium access')
+    } finally {
+      setUnlockBusy(false)
+    }
+  }
+  function logout() {
+    pendingImages.forEach(image => URL.revokeObjectURL(image.previewUrl))
+    setPendingImages([])
+    setAttachmentError('')
+    sessionStorage.removeItem('vesper-token')
+    sessionStorage.removeItem('vesper-user')
+    setToken('')
+    setUser(null)
+  }
 
   if (!token || !user) return <AuthScreen onAuth={handleAuth} />
   const groups = groupConversations(conversations)
   const active = conversations.find(c => c.id === activeId)
+  const selectedModel = active?.model || settings.preferred_model
+  const selectedModelOption = modelCatalog.models.find(model => model.id === selectedModel)
   const filtered = search ? conversations.filter(c => c.title.toLowerCase().includes(search.toLowerCase())) : null
 
   return (
@@ -410,7 +666,7 @@ function App() {
         <div className="sidebar-footer"><button onClick={() => setSettingsOpen(true)}><Settings size={16} /><span>Settings</span></button><button className="profile" onClick={logout}><div className="avatar">{user.username.slice(0, 1).toUpperCase()}</div><div><strong>{user.username}</strong><small>{user.email}</small></div><UserRound size={15} /></button><button className="logout-button" onClick={logout}><LogOut size={16} /><span>Log out</span></button></div>
       </aside>
       <main className="chat-shell">
-        <header className="chat-header"><button className="mobile-menu" onClick={() => setSidebarOpen(v => !v)}><Menu size={19} /></button><div><h2>{active?.title || 'New conversation'}</h2><span className="model-indicator"><i /> Inkling 2 Mini</span></div><button className="header-more" title="Conversation options"><MoreHorizontal size={18} /></button></header>
+        <header className="chat-header"><button className="mobile-menu" onClick={() => setSidebarOpen(v => !v)}><Menu size={19} /></button><div><h2>{active?.title || 'New conversation'}</h2><span className="model-indicator"><i className={selectedModelOption?.tier === 'premium' ? 'premium' : ''} /> {selectedModelOption?.name || 'Inkling 2 Mini'}</span></div><button className="header-more" title="Conversation options"><MoreHorizontal size={18} /></button></header>
         <section className="chat-scroll" onScroll={event => {
           const { scrollHeight, scrollTop, clientHeight } = event.currentTarget
           shouldAutoScrollRef.current = scrollHeight - scrollTop - clientHeight <= 100
@@ -418,9 +674,89 @@ function App() {
           {messages.length === 0 ? <div className="welcome"><div className="welcome-mark">V</div><h1>Intelligence at your fingertips.</h1><p>Explore ideas, solve problems, write code, and think deeper.</p><div className="prompt-grid">{[['Design a system','Sketch a clear architecture for a small collaborative workspace'],['Review my code','Help me find edge cases and improve maintainability'],['Explain a concept','Explain an advanced topic with practical examples'],['Write something','Draft a concise technical document or thoughtful email']].map(([title,prompt]) => <button key={title} onClick={() => send(prompt)}><strong>{title}</strong><span>{prompt}</span></button>)}</div></div> :
             <div className="message-list">{messages.map(message => <MessageView key={`${message.role}-${message.id}`} message={message} onCopy={() => navigator.clipboard.writeText(message.content)} onEdit={() => editMessage(message)} onDelete={() => deleteMessage(message)} />)}<div ref={bottomRef} /></div>}
         </section>
-        <div className="composer-wrap"><div className="composer"><textarea aria-label="Message Vesper" value={input} placeholder="Message Vesper" rows={1} onChange={e => { setInput(e.target.value); e.target.style.height='auto'; e.target.style.height=`${Math.min(e.target.scrollHeight,180)}px` }} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() } }} /><div className="composer-tools"><label className="attach-button" title="Attach file"><Paperclip size={17} /><input type="file" accept=".txt,.md,.py,.js,.ts,.tsx,.json,.csv" onChange={e => { const file=e.target.files?.[0]; if(file){ if(file.size>200000){alert('File must be smaller than 200 KB');return}; file.text().then(text=>setInput(v=>`${v}${v?'\\n':''}\`\`\`\n${text}\n\`\`\``)) } }} /></label>{streaming ? <button className="send-button stop" onClick={() => abortRef.current?.abort()} title="Stop generation"><Square size={15} fill="currentColor" /></button> : <button className="send-button" onClick={() => send()} disabled={!input.trim()} title="Send message"><Send size={16} /></button>}</div></div></div>
+        <div className="composer-wrap">
+          {!!pendingImages.length && (
+            <div className="pending-images" aria-label={`${pendingImages.length} attached images`}>
+              {pendingImages.map(image => (
+                <div className="pending-image" key={image.id}>
+                  <img src={image.previewUrl} alt={image.file.name} />
+                  <span title={image.file.name}>{image.file.name}</span>
+                  <button type="button" aria-label={`Remove ${image.file.name}`} disabled={streaming} onClick={() => removePendingImage(image.id)}><X size={14} /></button>
+                </div>
+              ))}
+            </div>
+          )}
+          {attachmentError && <p className="attachment-error" role="alert">{attachmentError}</p>}
+          <div className="composer">
+          <textarea aria-label="Message Vesper" value={input} placeholder="Message Vesper" rows={1} onChange={e => { setInput(e.target.value); e.target.style.height='auto'; e.target.style.height=`${Math.min(e.target.scrollHeight,180)}px` }} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() } }} />
+          <div className="composer-tools">
+            <div className="composer-tool-group">
+              <div className="model-picker" ref={modelPickerRef}>
+                <button type="button" className={`model-picker-trigger ${selectedModelOption?.tier === 'premium' ? 'is-premium' : ''}`} onClick={() => { setModelMenuOpen(open => !open); setModelError('') }} aria-haspopup="dialog" aria-expanded={modelMenuOpen}>
+                  {selectedModelOption?.tier === 'premium' ? <Crown size={15} /> : <Sparkles size={15} />}
+                  <span>{selectedModelOption?.name || 'Inkling 2 Mini'}</span>
+                  {selectedModelOption?.tier === 'premium' && <span className="premium-badge">PREMIUM</span>}
+                  <ChevronDown size={14} />
+                </button>
+                {modelMenuOpen && <div className="model-menu" role="dialog" aria-label="Choose a model">
+                  <div className="model-menu-heading"><span>Choose a model</span><button type="button" aria-label="Close model menu" onClick={() => setModelMenuOpen(false)}><X size={15} /></button></div>
+                  {modelCatalog.models.map(option => {
+                    const locked = option.tier === 'premium' && !modelCatalog.premium_enabled
+                    return <button type="button" key={option.id} className={`model-option ${option.tier === 'premium' ? 'is-premium' : ''} ${locked ? 'is-locked' : ''}`} aria-pressed={selectedModel === option.id} disabled={modelBusy} onClick={() => {
+                      if (locked) { setUnlockPanelOpen(true); setUnlockError(''); setModelError('') }
+                      else void selectModel(option.id)
+                    }}>
+                      <span className="model-option-icon">{locked ? <LockKeyhole size={16} /> : option.tier === 'premium' ? <Crown size={16} /> : <Sparkles size={16} />}</span>
+                      <span className="model-option-copy"><strong>{option.name}{option.tier === 'premium' && <span className="premium-badge">PREMIUM</span>}</strong><small>{option.tier === 'premium' ? 'StepFun · Preview model' : 'Balanced everyday assistant'}</small></span>
+                      {locked ? <span className="model-lock-label">Unlock</span> : selectedModel === option.id && <span className="model-selected-label">Selected</span>}
+                    </button>
+                  })}
+                  {unlockPanelOpen && <form className="premium-unlock-form" onSubmit={unlockPremium}>
+                    <strong>Unlock Step 5 Preview</strong>
+                    <p>{modelCatalog.premium_configured ? 'Enter your access code to enable the premium model.' : 'Premium access is not configured on this server.'}</p>
+                    {modelCatalog.premium_configured && <><label htmlFor="premium-access-code">Access code</label><input id="premium-access-code" type="password" autoComplete="off" value={unlockCode} onChange={event => setUnlockCode(event.target.value)} disabled={unlockBusy} /><button type="submit" disabled={unlockBusy || !unlockCode.trim()}>{unlockBusy ? 'Unlocking…' : 'Unlock premium'}</button></>}
+                    {unlockError && <span role="alert">{unlockError}</span>}
+                  </form>}
+                  {modelError && <p className="model-picker-error" role="alert">{modelError}</p>}
+                </div>}
+              </div>
+              <div className="attachment-picker" ref={attachmentPickerRef}>
+                <button
+                  type="button"
+                  className="attach-button"
+                  title="Add attachments"
+                  aria-label="Add attachments"
+                  aria-haspopup="dialog"
+                  aria-expanded={attachmentMenuOpen}
+                  onClick={() => setAttachmentMenuOpen(open => !open)}
+                >
+                  <Paperclip size={17} />
+                </button>
+                {attachmentMenuOpen && (
+                  <div className="attachment-menu" role="dialog" aria-label="Add to your message">
+                    <strong>Add to your message</strong>
+                    <button type="button" onClick={() => imageInputRef.current?.click()}>
+                      <ImageIcon size={17} /><span><b>Image</b><small>Both models · JPG, PNG, WEBP, GIF</small></span>
+                    </button>
+                    <button type="button" onClick={() => textInputRef.current?.click()}>
+                      <FileText size={17} /><span><b>Text or code</b><small>Attach as message text</small></span>
+                    </button>
+                    <div className="attachment-menu-divider" />
+                    <button type="button" disabled><FileText size={17} /><span><b>PDFs & documents</b><small>Coming soon</small></span></button>
+                    <button type="button" disabled><Mic size={17} /><span><b>Audio</b><small>Coming soon</small></span></button>
+                    <button type="button" disabled><Video size={17} /><span><b>Video</b><small>Coming soon</small></span></button>
+                  </div>
+                )}
+              </div>
+              <input ref={imageInputRef} className="file-input-hidden" type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple onChange={handleImageSelection} />
+              <input ref={textInputRef} className="file-input-hidden" type="file" accept=".txt,.md,.py,.js,.ts,.tsx,.json,.csv" onChange={handleTextSelection} />
+            </div>
+            {streaming ? <button className="send-button stop" onClick={() => abortRef.current?.abort()} title="Stop generation"><Square size={15} fill="currentColor" /></button> : <button className="send-button" onClick={() => send()} disabled={!input.trim() && !pendingImages.length} title="Send message"><Send size={16} /></button>}
+          </div>
+          </div>
+        </div>
       </main>
-      {settingsOpen && <div className="modal-backdrop" onMouseDown={() => setSettingsOpen(false)}><section className="settings-modal" onMouseDown={e => e.stopPropagation()}><div className="modal-header"><div><h2>Model settings</h2><p>Configure Vesper’s inference behavior.</p></div><button onClick={() => setSettingsOpen(false)}><X size={18} /></button></div><label>Model<input value={settings.preferred_model} onChange={e => setSettings(v => ({...v,preferred_model:e.target.value}))} /></label><label>Temperature <span>{settings.temperature}</span><input type="range" min="0" max="2" step="0.1" value={settings.temperature} onChange={e => setSettings(v => ({...v,temperature:Number(e.target.value)}))} /></label><label>Top P <span>{settings.top_p}</span><input type="range" min="0" max="1" step="0.05" value={settings.top_p} onChange={e => setSettings(v => ({...v,top_p:Number(e.target.value)}))} /></label><label>Maximum tokens<input type="number" min="1" max="4096" value={settings.max_tokens} onChange={e => setSettings(v => ({...v,max_tokens:Number(e.target.value)}))} /></label><label>Reasoning effort<select value={settings.reasoning_effort} onChange={e => setSettings(v => ({...v,reasoning_effort:e.target.value}))}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label><button className="primary-button" onClick={async()=>{await saveSettings();setSettingsOpen(false)}}>Save settings</button></section></div>}
+      {settingsOpen && <div className="modal-backdrop" onMouseDown={() => setSettingsOpen(false)}><section className="settings-modal" onMouseDown={e => e.stopPropagation()}><div className="modal-header"><div><h2>Model settings</h2><p>Configure Vesper’s inference behavior.</p></div><button onClick={() => setSettingsOpen(false)}><X size={18} /></button></div><p className="model-settings-note">Choose your model from the message composer.</p><label>Temperature <span>{settings.temperature}</span><input type="range" min="0" max="2" step="0.1" value={settings.temperature} onChange={e => setSettings(v => ({...v,temperature:Number(e.target.value)}))} /></label><label>Top P <span>{settings.top_p}</span><input type="range" min="0" max="1" step="0.05" value={settings.top_p} onChange={e => setSettings(v => ({...v,top_p:Number(e.target.value)}))} /></label><label>Maximum tokens<input type="number" min="1" max="4096" value={settings.max_tokens} onChange={e => setSettings(v => ({...v,max_tokens:Number(e.target.value)}))} /></label><label>Reasoning effort<select value={settings.reasoning_effort} onChange={e => setSettings(v => ({...v,reasoning_effort:e.target.value}))}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label><button className="primary-button" onClick={async()=>{await saveSettings();setSettingsOpen(false)}}>Save settings</button></section></div>}
     </div>
   )
 }

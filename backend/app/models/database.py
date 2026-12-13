@@ -42,6 +42,21 @@ class Message(Base):
     status: Mapped[str] = mapped_column(String(20), default="complete")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     conversation: Mapped["Conversation"] = relationship(back_populates="messages")
+    attachments: Mapped[list["MessageAttachment"]] = relationship(
+        back_populates="message",
+        cascade="all, delete-orphan",
+        order_by="MessageAttachment.id",
+    )
+
+
+class MessageAttachment(Base):
+    __tablename__ = "message_attachments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    message_id: Mapped[int] = mapped_column(ForeignKey("messages.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    media_type: Mapped[str] = mapped_column(String(40))
+    data_url: Mapped[str] = mapped_column(Text)
+    message: Mapped["Message"] = relationship(back_populates="attachments")
 
 
 class UserSettings(Base):
@@ -55,6 +70,12 @@ class UserSettings(Base):
     reasoning_effort: Mapped[str] = mapped_column(String(20), default="high")
     theme: Mapped[str] = mapped_column(String(20), default="light")
     user: Mapped["User"] = relationship(back_populates="settings")
+
+
+class PremiumEntitlement(Base):
+    __tablename__ = "premium_entitlements"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
 engine = create_engine(settings.database_url, connect_args={"check_same_thread": False} if settings.database_url.startswith("sqlite") else {})
