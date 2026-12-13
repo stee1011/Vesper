@@ -230,7 +230,7 @@ function MessageView({ message, onCopy, onEdit, onDelete }: { message: Message; 
   return (
     <article className={`message ${message.role}`}>
       {message.role === 'assistant' && message.reasoning_content && (
-        <div className="thinking">
+        <div className={`thinking ${message.status === 'streaming' ? 'is-live' : ''}`}>
           <button onClick={() => setThinkingOpen(v => !v)}><span>{message.status === 'streaming' ? 'Thinking…' : 'Model thinking'}</span>{thinkingOpen ? <ChevronDown size={16} /> : <ChevronLeft size={16} />}</button>
           {thinkingOpen && <div className="thinking-text">{message.reasoning_content}</div>}
         </div>
@@ -268,6 +268,7 @@ function App() {
   const [settings, setSettings] = useState({ preferred_model: 'thinkingmachines/inkling-2-mini', temperature: 1, top_p: 1, max_tokens: 1024, reasoning_effort: 'high', theme: 'light' })
   const abortRef = useRef<AbortController | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
+  const shouldAutoScrollRef = useRef(true)
   const temporaryMessageId = useRef(-1)
 
   useEffect(() => {
@@ -284,13 +285,17 @@ function App() {
     api('/conversations', token).then(r => r.ok ? r.json() : []).then(setConversations)
     api('/settings', token).then(r => r.ok ? r.json() : null).then(v => v && setSettings(v))
   }, [token])
-  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [messages])
+  useEffect(() => {
+    if (!shouldAutoScrollRef.current) return
+    bottomRef.current?.scrollIntoView({ behavior: streaming ? 'auto' : 'smooth', block: 'end' })
+  }, [messages, streaming])
 
   function handleAuth(newToken: string, newUser: User) {
     sessionStorage.setItem('vesper-token', newToken); sessionStorage.setItem('vesper-user', JSON.stringify(newUser))
     setToken(newToken); setUser(newUser)
   }
   async function openConversation(id: number) {
+    shouldAutoScrollRef.current = true
     setActiveId(id); setSidebarOpen(false)
     const res = await api(`/conversations/${id}/messages`, token)
     if (res.ok) setMessages(await res.json())
@@ -299,6 +304,7 @@ function App() {
     const res = await api('/conversations', token, { method: 'POST', body: JSON.stringify({ title: 'New conversation' }) })
     if (!res.ok) return
     const conversation = await res.json()
+    shouldAutoScrollRef.current = true
     setConversations(v => [conversation, ...v]); setActiveId(conversation.id); setMessages([])
   }
   async function renameConversation(conversation: Conversation) {
@@ -317,6 +323,7 @@ function App() {
   async function send(text = input) {
     const content = text.trim()
     if (!content || streaming) return
+    shouldAutoScrollRef.current = true
     let id = activeId
     if (!id) {
       const res = await api('/conversations', token, { method: 'POST', body: JSON.stringify({ title: 'New conversation' }) })
@@ -404,7 +411,10 @@ function App() {
       </aside>
       <main className="chat-shell">
         <header className="chat-header"><button className="mobile-menu" onClick={() => setSidebarOpen(v => !v)}><Menu size={19} /></button><div><h2>{active?.title || 'New conversation'}</h2><span className="model-indicator"><i /> Inkling 2 Mini</span></div><button className="header-more" title="Conversation options"><MoreHorizontal size={18} /></button></header>
-        <section className="chat-scroll">
+        <section className="chat-scroll" onScroll={event => {
+          const { scrollHeight, scrollTop, clientHeight } = event.currentTarget
+          shouldAutoScrollRef.current = scrollHeight - scrollTop - clientHeight <= 100
+        }}>
           {messages.length === 0 ? <div className="welcome"><div className="welcome-mark">V</div><h1>Intelligence at your fingertips.</h1><p>Explore ideas, solve problems, write code, and think deeper.</p><div className="prompt-grid">{[['Design a system','Sketch a clear architecture for a small collaborative workspace'],['Review my code','Help me find edge cases and improve maintainability'],['Explain a concept','Explain an advanced topic with practical examples'],['Write something','Draft a concise technical document or thoughtful email']].map(([title,prompt]) => <button key={title} onClick={() => send(prompt)}><strong>{title}</strong><span>{prompt}</span></button>)}</div></div> :
             <div className="message-list">{messages.map(message => <MessageView key={`${message.role}-${message.id}`} message={message} onCopy={() => navigator.clipboard.writeText(message.content)} onEdit={() => editMessage(message)} onDelete={() => deleteMessage(message)} />)}<div ref={bottomRef} /></div>}
         </section>
