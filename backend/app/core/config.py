@@ -5,6 +5,7 @@ class Settings(BaseSettings):
     nvidia_api_key: str = ""
     nvidia_api_url: str = "https://integrate.api.nvidia.com/v1/chat/completions"
     nvidia_model: str = "thinkingmachines/inkling-2-mini"
+    minimax_model: str = "minimaxai/minimax-m3.1-flash"
     premium_model: str = "stepfun-ai/step-5-preview"
     premium_access_code: str = ""
     jwt_secret: str = "change-me-in-production"

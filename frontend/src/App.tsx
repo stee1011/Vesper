@@ -1,5 +1,14 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react'
-import { ChevronDown, ChevronLeft, Copy, Crown, Edit3, FileText, Image as ImageIcon, LockKeyhole, LogOut, Menu, MessageSquare, Mic, MoreHorizontal, Paperclip, Plus, Search, Send, Settings, Sparkles, Square, ThumbsDown, ThumbsUp, Trash2, UserRound, Video, X } from 'lucide-react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
+import { Check, ChevronDown, ChevronLeft, Copy, Crown, Edit3, FileText, Image as ImageIcon, LockKeyhole, LogOut, Menu, MessageSquare, Mic, MoreHorizontal, Paperclip, Plus, Search, Send, Settings, Sparkles, Square, ThumbsDown, ThumbsUp, Trash2, UserRound, Video, X } from 'lucide-react'
+import hljs from 'highlight.js/lib/core'
+import bash from 'highlight.js/lib/languages/bash'
+import css from 'highlight.js/lib/languages/css'
+import html from 'highlight.js/lib/languages/xml'
+import javascript from 'highlight.js/lib/languages/javascript'
+import json from 'highlight.js/lib/languages/json'
+import python from 'highlight.js/lib/languages/python'
+import sql from 'highlight.js/lib/languages/sql'
+import typescript from 'highlight.js/lib/languages/typescript'
 import GraphView from './GraphView.tsx'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -9,13 +18,15 @@ import 'katex/dist/katex.min.css'
 import './App.css'
 import './refinements.css'
 
+const DiagramView = lazy(() => import('./FlowchartView.tsx'))
+
 const API = '/api'
 type Conversation = { id: number; title: string; model: string; created_at: string; updated_at: string }
 type ImageAttachment = { id?: number; name: string; media_type: string; data_url: string }
 type PendingImage = { id: string; file: File; previewUrl: string }
 type Message = { id: number; role: 'user' | 'assistant'; content: string; reasoning_content: string; status: string; created_at: string; attachments?: ImageAttachment[] }
 type User = { id: number; username: string; email: string }
-type ModelOption = { id: string; name: string; tier: 'standard' | 'premium' }
+type ModelOption = { id: string; name: string; tier: 'standard' | 'premium'; description: string; supports_images: boolean }
 type ModelCatalog = { premium_enabled: boolean; premium_configured: boolean; models: ModelOption[] }
 const PREMIUM_MODEL_ID = 'stepfun-ai/step-5-preview'
 const SUPPORTED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
@@ -23,6 +34,78 @@ const MAX_IMAGE_COUNT = 4
 const MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024
 const MAX_TOTAL_IMAGE_SIZE_BYTES = 12 * 1024 * 1024
 const authStory = 'Ideas often begin as fragments: a question, a stubborn problem, a note worth keeping. Vesper gives them room to become something clearer.'
+const CODE_LANGUAGE_ALIASES: Record<string, string> = { bash: 'bash', css: 'css', html: 'xml', js: 'javascript', json: 'json', py: 'python', python: 'python', sh: 'bash', sql: 'sql', ts: 'typescript', typescript: 'typescript', xml: 'xml' }
+
+hljs.registerLanguage('bash', bash)
+hljs.registerLanguage('css', css)
+hljs.registerLanguage('xml', html)
+hljs.registerLanguage('javascript', javascript)
+hljs.registerLanguage('json', json)
+hljs.registerLanguage('python', python)
+hljs.registerLanguage('sql', sql)
+hljs.registerLanguage('typescript', typescript)
+
+async function copyCodeToClipboard(text: string) {
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return
+    } catch {
+      // Fall back to the selection-based copy path when clipboard permissions are unavailable.
+    }
+  }
+
+  const textarea = document.createElement('textarea')
+  textarea.value = text
+  textarea.setAttribute('readonly', '')
+  textarea.style.position = 'fixed'
+  textarea.style.opacity = '0'
+  document.body.appendChild(textarea)
+  textarea.select()
+  let copied = false
+  try {
+    copied = document.execCommand('copy')
+  } finally {
+    textarea.remove()
+  }
+  if (!copied) throw new Error('Clipboard copy was blocked')
+}
+
+function CodeBlock({ language, code }: { language: string; code: string }) {
+  const [copyStatus, setCopyStatus] = useState('')
+  const normalizedLanguage = CODE_LANGUAGE_ALIASES[language.toLowerCase()] || language.toLowerCase()
+  const highlightedCode = useMemo(() => {
+    if (!hljs.getLanguage(normalizedLanguage)) return null
+    return hljs.highlight(code, { language: normalizedLanguage, ignoreIllegals: true }).value
+  }, [code, normalizedLanguage])
+
+  async function copyCode() {
+    try {
+      await copyCodeToClipboard(code)
+      setCopyStatus('Copied!')
+    } catch {
+      setCopyStatus('Copy failed')
+    }
+    window.setTimeout(() => setCopyStatus(''), 1800)
+  }
+
+  return (
+    <div className="code-block">
+      <div className="code-toolbar">
+        <span>{language}</span>
+        <button type="button" onClick={() => void copyCode()} aria-live="polite" title={copyStatus || 'Copy code'}>
+          {copyStatus === 'Copied!' ? <Check size={13} /> : <Copy size={13} />}
+          {copyStatus || 'Copy'}
+        </button>
+      </div>
+      <pre>
+        {highlightedCode !== null
+          ? <code className={`hljs language-${normalizedLanguage}`} dangerouslySetInnerHTML={{ __html: highlightedCode }} />
+          : <code className={`language-${normalizedLanguage}`}>{code}</code>}
+      </pre>
+    </div>
+  )
+}
 
 function readImageAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -40,6 +123,12 @@ function api(path: string, token: string, options: RequestInit = {}) {
     ...options,
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...options.headers },
   })
+}
+
+async function fetchModelCatalog(token: string): Promise<ModelCatalog> {
+  const response = await api('/models', token, { cache: 'no-store' })
+  if (!response.ok) throw new Error('Could not load available models')
+  return response.json()
 }
 
 function normalizeMathDelimiters(markdown: string, isStreaming: boolean) {
@@ -250,6 +339,11 @@ function MessageView({ message, onCopy, onEdit, onDelete }: { message: Message; 
   const [feedback, setFeedback] = useState<'up' | 'down' | null>(null)
   return (
     <article className={`message ${message.role}`}>
+      {message.role === 'assistant' && ['connecting', 'streaming'].includes(message.status) && !message.reasoning_content && (
+        <div className="assistant-busy" role="status" aria-live="polite">
+          <span>{message.status === 'connecting' ? 'Reaching out' : 'Thinking'}</span><i /><i /><i />
+        </div>
+      )}
       {message.role === 'assistant' && message.reasoning_content && (
         <div className={`thinking ${message.status === 'streaming' ? 'is-live' : ''}`}>
           <button onClick={() => setThinkingOpen(v => !v)}><span>{message.status === 'streaming' ? 'Thinking…' : 'Model thinking'}</span>{thinkingOpen ? <ChevronDown size={16} /> : <ChevronLeft size={16} />}</button>
@@ -269,7 +363,17 @@ function MessageView({ message, onCopy, onEdit, onDelete }: { message: Message; 
                 ? <div className="graph-pending" role="status">Preparing interactive graph…</div>
                 : <GraphView source={text} />
             }
-            return match ? <div className="code-block"><div className="code-toolbar"><span>{match[1]}</span><button onClick={() => navigator.clipboard.writeText(text)}><Copy size={13} /> Copy</button></div><pre><code className={className} {...props}>{children}</code></pre></div> : <code className="inline-code" {...props}>{children}</code>
+            if (match && ['flowchart', 'mermaid'].includes(match[1].toLowerCase())) {
+              return message.status === 'streaming'
+                ? <div className="graph-pending" role="status">Preparing Excalidraw diagram…</div>
+                : <Suspense fallback={<div className="flowchart-status" role="status">Loading drawing tools…</div>}><DiagramView source={text} /></Suspense>
+            }
+            if (match && ['vesper-drawing', 'drawing', 'illustration'].includes(match[1].toLowerCase())) {
+              return message.status === 'streaming'
+                ? <div className="graph-pending" role="status">Preparing Excalidraw illustration…</div>
+                : <Suspense fallback={<div className="flowchart-status" role="status">Loading drawing tools…</div>}><DiagramView source={text} format="drawing" /></Suspense>
+            }
+            return match ? <CodeBlock language={match[1]} code={text} /> : <code className="inline-code" {...props}>{children}</code>
           }
         }}>{normalizeMathDelimiters(message.content, message.status === 'streaming')}</ReactMarkdown>
       ) : (
@@ -310,8 +414,10 @@ function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settings, setSettings] = useState({ preferred_model: 'thinkingmachines/inkling-2-mini', temperature: 1, top_p: 1, max_tokens: 1024, reasoning_effort: 'high', theme: 'light' })
   const [modelCatalog, setModelCatalog] = useState<ModelCatalog>({ premium_enabled: false, premium_configured: false, models: [] })
+  const [modelCatalogLoading, setModelCatalogLoading] = useState(false)
   const [modelMenuOpen, setModelMenuOpen] = useState(false)
   const [unlockPanelOpen, setUnlockPanelOpen] = useState(false)
+  const [unlockModelId, setUnlockModelId] = useState(PREMIUM_MODEL_ID)
   const [unlockCode, setUnlockCode] = useState('')
   const [unlockError, setUnlockError] = useState('')
   const [modelError, setModelError] = useState('')
@@ -344,16 +450,18 @@ function App() {
   useEffect(() => {
     if (!token) return
     let cancelled = false
-    api('/models', token)
-      .then(async response => {
-        if (!response.ok) throw new Error('Could not load available models')
-        return response.json()
-      })
+    fetchModelCatalog(token)
       .then((catalog: ModelCatalog) => {
-        if (!cancelled) setModelCatalog(catalog)
+        if (!cancelled) {
+          setModelCatalog(catalog)
+          setModelError('')
+        }
       })
       .catch(() => {
         if (!cancelled) setModelError('Could not load available models. Please try again.')
+      })
+      .finally(() => {
+        if (!cancelled) setModelCatalogLoading(false)
       })
     return () => { cancelled = true }
   }, [token])
@@ -382,6 +490,13 @@ function App() {
     sessionStorage.setItem('vesper-token', newToken); sessionStorage.setItem('vesper-user', JSON.stringify(newUser))
     setToken(newToken); setUser(newUser)
   }
+  function openPremiumUnlock(model: string) {
+    setUnlockModelId(model)
+    setUnlockPanelOpen(true)
+    setUnlockError('')
+    setModelError('')
+    setModelMenuOpen(true)
+  }
   async function openConversation(id: number) {
     shouldAutoScrollRef.current = true
     setActiveId(id); setSidebarOpen(false)
@@ -389,6 +504,11 @@ function App() {
     if (res.ok) setMessages(await res.json())
   }
   async function newChat() {
+    const model = modelCatalog.models.find(option => option.id === settings.preferred_model)
+    if (model?.tier === 'premium' && !modelCatalog.premium_enabled) {
+      openPremiumUnlock(model.id)
+      return
+    }
     const res = await api('/conversations', token, { method: 'POST', body: JSON.stringify({ title: 'New conversation', model: settings.preferred_model }) })
     if (!res.ok) return
     const conversation = await res.json()
@@ -478,6 +598,12 @@ function App() {
     const content = text.trim()
     const images = pendingImages
     if ((!content && !images.length) || sendingRef.current) return
+    const selectedModelId = conversations.find(conversation => conversation.id === activeId)?.model || settings.preferred_model
+    const selectedModel = modelCatalog.models.find(model => model.id === selectedModelId)
+    if (selectedModel?.tier === 'premium' && !modelCatalog.premium_enabled) {
+      openPremiumUnlock(selectedModel.id)
+      return
+    }
     sendingRef.current = true
     setStreaming(true)
     setAttachmentError('')
@@ -505,7 +631,7 @@ function App() {
       const now = new Date().toISOString()
       const userMessageId = temporaryMessageId.current--
       assistantId = temporaryMessageId.current--
-      const assistant: Message = { id: assistantId, role: 'assistant', content: '', reasoning_content: '', status: 'streaming', created_at: now }
+      const assistant: Message = { id: assistantId, role: 'assistant', content: '', reasoning_content: '', status: 'connecting', created_at: now }
       setMessages(current => [...current,
         { id: userMessageId, role: 'user', content, attachments, status: 'complete', reasoning_content: '', created_at: now },
         assistant,
@@ -537,10 +663,10 @@ function App() {
           if (!data) continue
           if (event === 'content') {
             const text = JSON.parse(data).text
-            setMessages(v => v.map(m => m.id === assistant.id ? { ...m, content: m.content + text } : m))
+            setMessages(v => v.map(m => m.id === assistant.id ? { ...m, content: m.content + text, status: 'streaming' } : m))
           } else if (event === 'reasoning') {
             const text = JSON.parse(data).text
-            setMessages(v => v.map(m => m.id === assistant.id ? { ...m, reasoning_content: m.reasoning_content + text } : m))
+            setMessages(v => v.map(m => m.id === assistant.id ? { ...m, reasoning_content: m.reasoning_content + text, status: 'streaming' } : m))
           } else if (event === 'done') completed = true
           else if (event === 'error') throw new Error(data)
         }
@@ -597,6 +723,17 @@ function App() {
     setModelMenuOpen(false)
     setUnlockPanelOpen(false)
   }
+  async function reloadModelCatalog() {
+    setModelCatalogLoading(true)
+    setModelError('')
+    try {
+      setModelCatalog(await fetchModelCatalog(token))
+    } catch {
+      setModelError('Could not load available models. Please try again.')
+    } finally {
+      setModelCatalogLoading(false)
+    }
+  }
   async function selectModel(model: string) {
     const option = modelCatalog.models.find(item => item.id === model)
     if (!option) {
@@ -604,9 +741,7 @@ function App() {
       return
     }
     if (option.tier === 'premium' && !modelCatalog.premium_enabled) {
-      setUnlockPanelOpen(true)
-      setUnlockError('')
-      setModelError('')
+      openPremiumUnlock(option.id)
       return
     }
     setModelBusy(true)
@@ -628,7 +763,7 @@ function App() {
       const result = await res.json()
       if (!res.ok) throw new Error(result.detail || 'Could not unlock premium access')
       setModelCatalog(current => ({ ...current, premium_enabled: true }))
-      await applyModelSelection(PREMIUM_MODEL_ID)
+      await applyModelSelection(unlockModelId)
       setUnlockCode('')
     } catch (error) {
       setUnlockError(error instanceof Error ? error.message : 'Could not unlock premium access')
@@ -651,6 +786,8 @@ function App() {
   const active = conversations.find(c => c.id === activeId)
   const selectedModel = active?.model || settings.preferred_model
   const selectedModelOption = modelCatalog.models.find(model => model.id === selectedModel)
+  const unlockModelOption = modelCatalog.models.find(model => model.id === unlockModelId)
+  const imageInputSupported = Boolean(selectedModelOption?.supports_images)
   const filtered = search ? conversations.filter(c => c.title.toLowerCase().includes(search.toLowerCase())) : null
 
   return (
@@ -703,21 +840,28 @@ function App() {
                   {modelCatalog.models.map(option => {
                     const locked = option.tier === 'premium' && !modelCatalog.premium_enabled
                     return <button type="button" key={option.id} className={`model-option ${option.tier === 'premium' ? 'is-premium' : ''} ${locked ? 'is-locked' : ''}`} aria-pressed={selectedModel === option.id} disabled={modelBusy} onClick={() => {
-                      if (locked) { setUnlockPanelOpen(true); setUnlockError(''); setModelError('') }
+                      if (locked) openPremiumUnlock(option.id)
                       else void selectModel(option.id)
                     }}>
                       <span className="model-option-icon">{locked ? <LockKeyhole size={16} /> : option.tier === 'premium' ? <Crown size={16} /> : <Sparkles size={16} />}</span>
-                      <span className="model-option-copy"><strong>{option.name}{option.tier === 'premium' && <span className="premium-badge">PREMIUM</span>}</strong><small>{option.tier === 'premium' ? 'StepFun · Preview model' : 'Balanced everyday assistant'}</small></span>
+                      <span className="model-option-copy"><strong>{option.name}{option.tier === 'premium' && <span className="premium-badge">PREMIUM</span>}</strong><small>{option.description}</small></span>
                       {locked ? <span className="model-lock-label">Unlock</span> : selectedModel === option.id && <span className="model-selected-label">Selected</span>}
                     </button>
                   })}
+                  {(modelCatalogLoading || !modelError) && modelCatalog.models.length === 0 && <p className="model-catalog-status" role="status">Loading available models…</p>}
+                  {!modelCatalogLoading && modelCatalog.models.length === 0 && (
+                    <div className="model-catalog-status">
+                      <p role="status">{modelError || 'No models are available right now.'}</p>
+                      <button type="button" onClick={() => void reloadModelCatalog()}>Retry</button>
+                    </div>
+                  )}
                   {unlockPanelOpen && <form className="premium-unlock-form" onSubmit={unlockPremium}>
-                    <strong>Unlock Step 5 Preview</strong>
-                    <p>{modelCatalog.premium_configured ? 'Enter your access code to enable the premium model.' : 'Premium access is not configured on this server.'}</p>
+                    <strong>Unlock {unlockModelOption?.name || 'premium model'}</strong>
+                    <p>{modelCatalog.premium_configured ? 'Enter your access code to enable premium models.' : 'Premium access is not configured on this server.'}</p>
                     {modelCatalog.premium_configured && <><label htmlFor="premium-access-code">Access code</label><input id="premium-access-code" type="password" autoComplete="off" value={unlockCode} onChange={event => setUnlockCode(event.target.value)} disabled={unlockBusy} /><button type="submit" disabled={unlockBusy || !unlockCode.trim()}>{unlockBusy ? 'Unlocking…' : 'Unlock premium'}</button></>}
                     {unlockError && <span role="alert">{unlockError}</span>}
                   </form>}
-                  {modelError && <p className="model-picker-error" role="alert">{modelError}</p>}
+                  {modelError && modelCatalog.models.length > 0 && <p className="model-picker-error" role="alert">{modelError}</p>}
                 </div>}
               </div>
               <div className="attachment-picker" ref={attachmentPickerRef}>
@@ -735,8 +879,8 @@ function App() {
                 {attachmentMenuOpen && (
                   <div className="attachment-menu" role="dialog" aria-label="Add to your message">
                     <strong>Add to your message</strong>
-                    <button type="button" onClick={() => imageInputRef.current?.click()}>
-                      <ImageIcon size={17} /><span><b>Image</b><small>Both models · JPG, PNG, WEBP, GIF</small></span>
+                    <button type="button" disabled={!imageInputSupported} onClick={() => imageInputRef.current?.click()}>
+                      <ImageIcon size={17} /><span><b>Image</b><small>{imageInputSupported ? 'Inkling 2 Mini & Step 5 Preview · JPG, PNG, WEBP, GIF' : 'Select an image-capable model'}</small></span>
                     </button>
                     <button type="button" onClick={() => textInputRef.current?.click()}>
                       <FileText size={17} /><span><b>Text or code</b><small>Attach as message text</small></span>

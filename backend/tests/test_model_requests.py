@@ -1,0 +1,36 @@
+import unittest
+
+from app.core.model_requests import apply_model_overrides
+
+
+class ModelRequestTests(unittest.TestCase):
+    def test_minimax_uses_its_requested_parameters_without_reasoning_effort(self):
+        body = {"max_tokens": 1024, "top_p": 1.0, "stream": True}
+
+        apply_model_overrides(body, "minimax", "premium", "minimax", "high")
+
+        self.assertEqual(body["max_tokens"], 16384)
+        self.assertEqual(body["seed"], 0)
+        self.assertEqual(body["top_p"], 0.95)
+        self.assertNotIn("reasoning_effort", body)
+
+    def test_other_standard_models_keep_reasoning_effort(self):
+        body = {"max_tokens": 1024}
+
+        apply_model_overrides(body, "inkling", "premium", "minimax", "low")
+
+        self.assertEqual(body["reasoning_effort"], "low")
+        self.assertNotIn("seed", body)
+
+    def test_premium_model_keeps_step5_parameters(self):
+        body = {"max_tokens": 4096}
+
+        apply_model_overrides(body, "premium", "premium", "minimax", "high")
+
+        self.assertEqual(body["frequency_penalty"], 0)
+        self.assertEqual(body["presence_penalty"], 0)
+        self.assertNotIn("reasoning_effort", body)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -64,7 +64,30 @@ Interactive graphs:
 
 SYSTEM_INSTRUCTIONS += """
 
+Editable illustrations:
+- For a general illustration, annotated sketch, or visual that is not a numeric plot or structured Mermaid diagram, provide a short explanation and a fenced `vesper-drawing` block containing valid JSON.
+- Use this schema: {\"title\":\"...\",\"elements\":[{\"type\":\"rectangle|ellipse|diamond\",\"x\":0,\"y\":0,\"width\":120,\"height\":80,\"label\":\"...\"},{\"type\":\"line|arrow\",\"x1\":0,\"y1\":0,\"x2\":120,\"y2\":80,\"label\":\"optional\"},{\"type\":\"text\",\"x\":0,\"y\":0,\"text\":\"...\"}]}.
+- Use 1–80 simple elements; keep coordinates between -2000 and 2000, dimensions between 1 and 2000, and labels concise. Optional `strokeColor` and `backgroundColor` values must be six-digit hex colors; `backgroundColor` may also be `transparent`.
+- Combine basic shapes, lines, arrows, and text to make clear, editable vector illustrations. Do not output SVG, HTML, JavaScript, or external image URLs in this block.
+- Use `vesper-graph` for mathematical plots and `mermaid` for structured flowcharts, sequence diagrams, and mind maps instead of approximating them with drawing primitives."""
+
+SYSTEM_INSTRUCTIONS += """
+
 Image input:
 - When a user attaches an image, inspect it and answer based on visible details relevant to their request.
 - If text or details are unclear, say what cannot be read instead of guessing.
 - Do not claim to have received an image when none is attached."""
+
+SYSTEM_INSTRUCTIONS += """
+
+Code formatting:
+- Use fenced code blocks for multi-line code.
+- Format Python with consistent four-space indentation and never use tabs for indentation.
+- Preserve the original language's syntax and indentation conventions for other languages."""
+
+SYSTEM_INSTRUCTIONS += """
+
+Structured diagrams:
+- When a user asks for a flowchart, process diagram, sequence diagram, or mind map, provide a short explanation and a fenced `mermaid` block.
+- Use valid Mermaid syntax for `flowchart TD`, `sequenceDiagram`, or `mindmap`, with concise labels and clear relationships.
+- In flowcharts, connect relevant steps with arrows and label decision branches (for example, `Yes` and `No`). Avoid ASCII-art diagrams, HTML, and styling directives."""

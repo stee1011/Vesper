@@ -1,0 +1,184 @@
+.flowchart-card {
+  position: relative;
+  overflow: hidden;
+  margin: 14px 0;
+  border: 1px solid var(--chat-line);
+  border-radius: 18px;
+  background: var(--chat-surface);
+  box-shadow: 0 8px 26px rgba(55, 39, 27, 0.08);
+}
+
+.flowchart-heading {
+  display: flex;
+  min-height: 48px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid var(--chat-line);
+  padding: 0 14px 0 17px;
+  color: var(--chat-title);
+  font-size: 13px;
+}
+
+.flowchart-edit-button,
+.flowchart-editor-heading > button {
+  display: inline-flex;
+  min-height: 36px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 1px solid var(--chat-line);
+  border-radius: 11px;
+  background: var(--chat-surface);
+  padding: 0 11px;
+  color: var(--chat-title);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.flowchart-edit-button:hover,
+.flowchart-editor-heading > button:hover {
+  background: var(--chat-accent-soft);
+}
+
+.flowchart-preview {
+  height: 360px;
+  background: #ffffff;
+}
+
+.flowchart-preview .excalidraw,
+.flowchart-editor-canvas .excalidraw {
+  height: 100%;
+}
+
+.flowchart-status,
+.flowchart-error {
+  margin: 14px 0;
+  border: 1px solid var(--chat-line);
+  border-radius: 16px;
+  background: var(--chat-surface);
+  padding: 14px 16px;
+  color: var(--chat-muted);
+  font-size: 12px;
+}
+
+.flowchart-error strong {
+  color: var(--chat-title);
+}
+
+.flowchart-error p {
+  margin: 6px 0;
+}
+
+.flowchart-error summary {
+  cursor: pointer;
+  color: var(--chat-accent);
+}
+
+.flowchart-error pre {
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
+.flowchart-editor-backdrop {
+  position: fixed;
+  z-index: 80;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(31, 26, 22, 0.5);
+  padding: 24px;
+  backdrop-filter: blur(8px);
+}
+
+.flowchart-editor-dialog {
+  display: grid;
+  width: min(1120px, 100%);
+  height: min(780px, 100%);
+  min-height: 420px;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  overflow: hidden;
+  border: 1px solid var(--chat-line);
+  border-radius: 20px;
+  background: var(--chat-surface);
+  box-shadow: 0 24px 80px rgba(24, 19, 15, 0.3);
+}
+
+.flowchart-editor-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid var(--chat-line);
+  padding: 12px 16px;
+}
+
+.flowchart-editor-heading h3 {
+  margin: 0;
+  color: var(--chat-title);
+  font-size: 15px;
+}
+
+.flowchart-editor-heading p {
+  margin: 4px 0 0;
+  color: var(--chat-muted);
+  font-size: 11px;
+}
+
+.flowchart-editor-heading > button {
+  width: 40px;
+  padding: 0;
+}
+
+.flowchart-editor-canvas {
+  min-height: 0;
+}
+
+.flowchart-editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 9px;
+  border-top: 1px solid var(--chat-line);
+  padding: 10px 14px;
+}
+
+.flowchart-editor-actions button {
+  display: inline-flex;
+  min-height: 42px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border-radius: 12px;
+  padding: 0 14px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.flowchart-cancel-button {
+  border: 1px solid var(--chat-line);
+  background: var(--chat-surface);
+  color: var(--chat-title);
+}
+
+.flowchart-save-button {
+  border: 0;
+  background: linear-gradient(135deg, #a8734c, #81543a);
+  color: #ffffff;
+}
+
+@media (max-width: 640px) {
+  .flowchart-preview {
+    height: 300px;
+  }
+
+  .flowchart-editor-backdrop {
+    padding: 10px;
+  }
+
+  .flowchart-editor-dialog {
+    height: min(760px, 100%);
+    min-height: 360px;
+    border-radius: 16px;
+  }
+}

@@ -12,6 +12,7 @@ from ..core.dependencies import get_current_user
 from ..core.security import hash_password, verify_password, create_access_token
 from ..core.persona import SYSTEM_INSTRUCTIONS
 from ..core.multimodal import build_multimodal_content
+from ..core.model_requests import apply_model_overrides
 from ..models.database import get_db, User, Conversation, Message, MessageAttachment, UserSettings, PremiumEntitlement
 from ..schemas.schemas import (
     RegisterRequest, LoginRequest, TokenResponse, UserResponse,
@@ -35,9 +36,9 @@ def premium_enabled(db: Session, user: User) -> bool:
 
 
 def validate_model_access(model: str, db: Session, user: User) -> None:
-    if model not in {settings.nvidia_model, settings.premium_model}:
+    if model not in {settings.nvidia_model, settings.minimax_model, settings.premium_model}:
         raise HTTPException(status_code=400, detail="Unsupported model")
-    if model == settings.premium_model and not premium_enabled(db, user):
+    if model in {settings.minimax_model, settings.premium_model} and not premium_enabled(db, user):
         raise HTTPException(status_code=403, detail="Unlock premium access before selecting this model")
 
 
@@ -109,8 +110,9 @@ def models(db: Session = Depends(get_db), user: User = Depends(get_current_user)
         "premium_enabled": unlocked,
         "premium_configured": bool(settings.premium_access_code),
         "models": [
-            {"id": settings.nvidia_model, "name": "Inkling 2 Mini", "tier": "standard"},
-            {"id": settings.premium_model, "name": "Step 5 Preview", "tier": "premium"},
+            {"id": settings.nvidia_model, "name": "Inkling 2 Mini", "tier": "standard", "description": "Balanced everyday assistant", "supports_images": True},
+            {"id": settings.minimax_model, "name": "Minimax M3.1 Flash", "tier": "premium", "description": "NVIDIA · Flash model", "supports_images": False},
+            {"id": settings.premium_model, "name": "Step 5 Preview", "tier": "premium", "description": "StepFun · Preview model", "supports_images": True},
         ],
     }
 
@@ -305,17 +307,21 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
         for attachment in message.attachments
     }
     recent_image_ids = set(sorted(recent_image_ids)[-8:])
+    image_input_supported = model in {settings.nvidia_model, settings.premium_model}
     model_messages = [{"role": "system", "content": SYSTEM_INSTRUCTIONS}]
     for message in history:
         if message.status == "streaming" and message.id == assistant.id:
             continue
         message_attachments = [
             attachment for attachment in message.attachments
-            if attachment.id in recent_image_ids
+            if image_input_supported and attachment.id in recent_image_ids
         ]
         message_content = message.content
         if message.role == "user" and message.attachments:
-            if len(message_attachments) != len(message.attachments):
+            if not image_input_supported:
+                unavailable_note = "[An image was attached earlier, but this model cannot inspect images.]"
+                message_content = f"{message_content}\n\n{unavailable_note}".strip()
+            elif len(message_attachments) != len(message.attachments):
                 omitted_note = "[Some older images were omitted from the model context to limit request size.]"
                 message_content = f"{message_content}\n\n{omitted_note}".strip()
             message_content = build_multimodal_content(
@@ -356,16 +362,22 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                 "max_tokens": max(configured_max_tokens, 4096) if model == settings.premium_model else configured_max_tokens,
                 "stream": True,
             }
-            if model == settings.premium_model:
-                body.update({"frequency_penalty": 0, "presence_penalty": 0})
-            else:
-                body["reasoning_effort"] = settings_row.reasoning_effort if settings_row else "high"
+            apply_model_overrides(
+                body,
+                model,
+                settings.premium_model,
+                settings.minimax_model,
+                settings_row.reasoning_effort if settings_row else "high",
+            )
             async with httpx.AsyncClient(timeout=httpx.Timeout(120.0)) as client:
                 async with client.stream("POST", settings.nvidia_api_url, headers=headers, json=body) as response:
                     if response.status_code >= 400:
                         error_text = await response.aread()
-                        failure_message = f"The model provider rejected the request (HTTP {response.status_code}). Check the model and API configuration."
-                        yield f"event: error\ndata: {error_text.decode('utf-8', 'replace')[:2000]}\n\n"
+                        if response.status_code in {429, 503}:
+                            failure_message = "This model is busy right now. Please try again in a moment."
+                        else:
+                            failure_message = f"The model provider rejected the request (HTTP {response.status_code}). Check the model and API configuration."
+                        yield f"event: error\ndata: {failure_message}\n\n"
                         assistant.status = "error"
                         db.commit()
                         return
