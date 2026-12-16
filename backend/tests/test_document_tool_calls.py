@@ -131,6 +131,7 @@ class DocumentToolCallTests(unittest.TestCase):
                 "browser_action",
                 "generate_document",
                 "convert_document",
+                "qgis_geospatial",
             },
         )
         self.assertIn("event: document_status", events)
@@ -193,6 +194,88 @@ class DocumentToolCallTests(unittest.TestCase):
         self.assertEqual(convert.call_args.args[2:], ("upload-1", "pdf"))
         self.assertIn("event: document_output", events)
         self.assertIn("brief.pdf", events)
+        self.assertIn("event: done", events)
+        engine.dispose()
+
+    def test_qgis_tool_inspects_then_renders_a_downloadable_map(self):
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        with Session(engine) as db:
+            user = User(username="gisuser", email="gis@example.com", password_hash="hash")
+            db.add(user)
+            db.flush()
+            conversation = Conversation(user_id=user.id)
+            db.add(conversation)
+            db.commit()
+            client = FakeModelClient()
+            tool_responses = [
+                FakeModelResponse(
+                    "qgis_geospatial",
+                    {"action": "inspect", "document_id": "geo-upload"},
+                ),
+                FakeModelResponse(
+                    "qgis_geospatial",
+                    {
+                        "action": "render",
+                        "document_id": "geo-upload",
+                        "title": "Population by district",
+                        "field_name": "population",
+                        "style": "choropleth",
+                    },
+                ),
+                FakeModelResponse(),
+            ]
+
+            def stream(*_args, **kwargs):
+                client.requests.append(kwargs["json"])
+                response = tool_responses[len(client.requests) - 1]
+                return FakeStream(response)
+
+            client.stream = stream
+            metadata = {
+                "name": "districts",
+                "layer_type": "vector",
+                "geometry_type": "Polygon",
+                "crs": "EPSG:4326",
+                "fields": [{"name": "population", "type": "Integer"}],
+            }
+            asset = {
+                "id": "map-record-1",
+                "conversation_id": conversation.id,
+                "message_id": 1,
+                "filename": "Population-by-district.png",
+                "media_type": "image/png",
+                "size": 4096,
+                "kind": "map",
+                "created_at": "2026-01-01T00:00:00",
+            }
+
+            async def consume_response():
+                with (
+                    patch.object(routes.settings, "nvidia_api_key", "test-key"),
+                    patch.object(routes.httpx, "AsyncClient", return_value=client),
+                    patch.object(routes, "inspect_geospatial_asset", return_value=metadata) as inspect,
+                    patch.object(routes, "render_geospatial_asset", return_value=({"crs": "EPSG:4326"}, asset)) as render,
+                ):
+                    response = await routes.stream_message(
+                        conversation.id,
+                        MessageCreate(content="Inspect and map population by district."),
+                        db,
+                        user,
+                    )
+                    events = []
+                    async for event in response.body_iterator:
+                        events.append(event.decode() if isinstance(event, bytes) else event)
+                    return "".join(events), inspect, render
+
+            events, inspect, render = asyncio.run(consume_response())
+
+        self.assertEqual(inspect.call_args.args[1], "geo-upload")
+        self.assertEqual(render.call_args.args[2], "geo-upload")
+        self.assertEqual(render.call_args.args[3]["field_name"], "population")
+        self.assertIn("event: document_status", events)
+        self.assertIn("event: document_output", events)
+        self.assertIn("Population-by-district.png", events)
         self.assertIn("event: done", events)
         engine.dispose()
 

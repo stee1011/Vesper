@@ -18,6 +18,7 @@ from ..core.model_requests import apply_model_overrides
 from ..core.model_registry import decrypt_api_key, get_registered_model, is_developer, supports_images
 from ..core.browser_runtime import BrowserRuntimeUnavailable, browser_manager
 from ..core.document_runtime import DocumentRuntimeUnavailable, document_manager
+from ..core.gis_runtime import GISProcessingError, GISRuntimeUnavailable
 from ..core.python_runtime import PythonRuntimeUnavailable, python_kernel_manager
 from ..models.database import (
     get_db,
@@ -36,6 +37,8 @@ from .browser_routes import record_browser_action
 from .documents_routes import (
     convert_document_asset,
     generate_document_assets,
+    inspect_geospatial_asset,
+    render_geospatial_asset,
 )
 from ..schemas.schemas import (
     RegisterRequest, LoginRequest, TokenResponse, UserResponse,
@@ -48,6 +51,7 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 MAX_BROWSER_ACTIONS_PER_RESPONSE = 12
 MAX_DOCUMENT_ACTIONS_PER_RESPONSE = 4
+MAX_GIS_ACTIONS_PER_RESPONSE = 4
 BROWSER_INTENT_PATTERN = re.compile(
     r"\b(?:open|visit|browse|navigate|inspect|read|summarize|click|fill|screenshot|capture|pdf)\b",
     re.IGNORECASE,
@@ -542,7 +546,7 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                 "type": "function",
                 "function": {
                     "name": "execute_python",
-                    "description": "Run Python in this conversation's persistent, isolated Jupyter kernel. Use for calculations, data analysis, CSV/Excel inspection, and plots. The user may have uploaded files in /uploads/. Inspect Python execution outputs and fix errors before presenting results.",
+                    "description": "Run Python in this conversation's persistent, isolated Jupyter kernel. Use for calculations, data analysis, CSV/Excel inspection, and plots. Files attached through Files & maps are not available in the kernel; use the Python panel's Upload data action and the exact returned path before reading an uploaded file.",
                     "parameters": {
                         "type": "object",
                         "properties": {"code": {"type": "string", "description": "Python code to execute"}},
@@ -663,6 +667,31 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                     },
                 },
             }
+            geospatial_tool = {
+                "type": "function",
+                "function": {
+                    "name": "qgis_geospatial",
+                    "description": "Use the isolated headless QGIS and GDAL environment to inspect or render a map from a geospatial file attached through Files & maps. Use the document_id shown in the attached-document context; do not try to read the file through Python or a filesystem path. Inspect first to discover layers, fields, geometry, CRS, and sample statistics; then render a map using an appropriate field and style. Supports GeoJSON, GeoPackage, zipped Shapefile, coordinate CSV, and GeoTIFF. The worker has no internet or basemaps.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "action": {"type": "string", "enum": ["inspect", "render"]},
+                            "document_id": {"type": "string"},
+                            "title": {"type": "string"},
+                            "field_name": {"type": "string"},
+                            "style": {
+                                "type": "string",
+                                "enum": ["auto", "choropleth", "categories", "points", "raster"],
+                            },
+                            "layer_name": {"type": "string"},
+                            "longitude_field": {"type": "string"},
+                            "latitude_field": {"type": "string"},
+                        },
+                        "required": ["action", "document_id"],
+                        "additionalProperties": False,
+                    },
+                },
+            }
             request_base = {
                 "model": model,
                 "temperature": settings_row.temperature if settings_row else 1,
@@ -674,6 +703,7 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                     browser_tool,
                     document_generate_tool,
                     document_convert_tool,
+                    geospatial_tool,
                 ],
                 "tool_choice": "auto",
             }
@@ -689,12 +719,15 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
             async with httpx.AsyncClient(timeout=httpx.Timeout(120.0)) as client:
                 browser_action_count = 0
                 document_action_count = 0
+                gis_action_count = 0
                 while True:
                     available_tools = [python_tool]
                     if browser_action_count < MAX_BROWSER_ACTIONS_PER_RESPONSE:
                         available_tools.append(browser_tool)
                     if document_action_count < MAX_DOCUMENT_ACTIONS_PER_RESPONSE:
                         available_tools.extend([document_generate_tool, document_convert_tool])
+                    if gis_action_count < MAX_GIS_ACTIONS_PER_RESPONSE:
+                        available_tools.append(geospatial_tool)
                     request_body = {
                         **request_base,
                         "tools": available_tools,
@@ -918,6 +951,59 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                                         for asset in assets
                                     ],
                                 }
+                            elif name == "qgis_geospatial":
+                                gis_action_count += 1
+                                if gis_action_count > MAX_GIS_ACTIONS_PER_RESPONSE:
+                                    raise ValueError("QGIS action limit reached for this response.")
+                                action = arguments.get("action")
+                                document_id = arguments.get("document_id")
+                                if action not in {"inspect", "render"}:
+                                    raise GISProcessingError("Choose the QGIS inspect or render action.")
+                                if not isinstance(document_id, str):
+                                    raise GISProcessingError("QGIS actions require an uploaded geospatial document ID.")
+                                yield (
+                                    "event: document_status\ndata: "
+                                    f"{json.dumps({'action': f'qgis_{action}', 'status': 'processing'}, ensure_ascii=False)}\n\n"
+                                )
+                                try:
+                                    if action == "inspect":
+                                        metadata = await asyncio.to_thread(
+                                            inspect_geospatial_asset,
+                                            conversation_id,
+                                            document_id,
+                                            arguments,
+                                        )
+                                        tool_result = {"status": "complete", "dataset": metadata}
+                                    else:
+                                        metadata, asset = await asyncio.to_thread(
+                                            render_geospatial_asset,
+                                            conversation_id,
+                                            assistant.id,
+                                            document_id,
+                                            arguments,
+                                        )
+                                        yield (
+                                            "event: document_output\ndata: "
+                                            f"{json.dumps(asset, ensure_ascii=False)}\n\n"
+                                        )
+                                        tool_result = {
+                                            "status": "complete",
+                                            "map": metadata,
+                                            "artifact": {
+                                                "id": asset["id"],
+                                                "filename": asset["filename"],
+                                            },
+                                        }
+                                except (GISRuntimeUnavailable, GISProcessingError) as error:
+                                    yield (
+                                        "event: document_status\ndata: "
+                                        f"{json.dumps({'action': f'qgis_{action}', 'status': 'error'}, ensure_ascii=False)}\n\n"
+                                    )
+                                    raise error
+                                yield (
+                                    "event: document_status\ndata: "
+                                    f"{json.dumps({'action': f'qgis_{action}', 'status': 'complete'}, ensure_ascii=False)}\n\n"
+                                )
                             else:
                                 raise ValueError("Unsupported tool request.")
                         except (
@@ -925,6 +1011,8 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                             json.JSONDecodeError,
                             PythonRuntimeUnavailable,
                             DocumentRuntimeUnavailable,
+                            GISProcessingError,
+                            GISRuntimeUnavailable,
                         ) as error:
                             tool_result = {"status": "error", "error": str(error), "outputs": []}
                         except BrowserRuntimeUnavailable as error:

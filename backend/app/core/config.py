@@ -58,6 +58,8 @@ class Settings(BaseSettings):
     document_worker_url: str = "http://document-worker:8766"
     document_worker_token: str = "local-development-document-worker"
     document_storage_dir: str = "./data/documents"
+    gis_worker_url: str = "http://gis-worker:8767"
+    gis_worker_token: str = "local-development-gis-worker"
     share_conversations_across_users: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")

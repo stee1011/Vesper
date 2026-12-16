@@ -11,7 +11,7 @@ Vesper is a full-stack AI chat workstation built with React, TypeScript, FastAPI
 
 ## Run the full application with Docker Compose
 
-Docker Compose is the recommended way to run Vesper. It builds the FastAPI backend, production React/Nginx frontend, isolated Python kernel image, Playwright browser worker, and LibreOffice document worker.
+Docker Compose is the recommended way to run Vesper. It builds the FastAPI backend, production React/Nginx frontend, isolated Python kernel image, Playwright browser worker, LibreOffice document worker, and headless QGIS map worker.
 
 ### Install Docker for your platform
 
@@ -81,6 +81,14 @@ docker compose up --build -d document-worker backend frontend
 
 When running FastAPI directly in the same WSL distribution as Docker, start the worker with `docker compose up --build -d document-worker`, then set `DOCUMENT_WORKER_URL` in `backend/.env` to the worker's private container IP on port `8766`. Find that IP with `docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(docker compose ps -q document-worker)"`. The IP can change when the worker is recreated, so Docker Compose for both backend and worker is recommended.
 
+## Headless QGIS maps
+
+Attach GeoJSON, GeoPackage, zipped Shapefile (`.shp`, `.shx`, and `.dbf` together), coordinate CSV, or GeoTIFF files from the paperclip menu. Ask Vesper to inspect the fields and render a map; the LLM calls the isolated QGIS tools to inspect the dataset, choose a field and style, then return a downloadable PNG map preview in chat. Numeric fields can be mapped as quantile choropleths, categorical fields as categorized maps, and CSV point maps use the longitude/latitude columns you specify.
+
+The QGIS worker uses Debian's headless `python3-qgis` and GDAL provider packages (QGIS 3.40 LTR), with NumPy and Pandas for analysis. It does not install the QGIS desktop application or an X server. It runs non-root, read-only, with bounded temporary storage, CPU/memory/process limits, and no outbound network access. The worker is reachable only from the backend on a private internal Docker network. It does not fetch basemaps or geocode locations; maps use the uploaded dataset only.
+
+GIS uploads share the document limits: 20 MB per file, four files and 40 MB per message, and 100 MB per conversation. Shapefile components must be in one ZIP archive. To use QGIS with a host-run backend, start `gis-worker` through Compose and configure `GIS_WORKER_URL` to the worker container's private IP on port `8767` and `GIS_WORKER_TOKEN` to the same token provided to the worker. As with other workers, using Compose for both backend and GIS worker is recommended.
+
 ## Run locally (Windows PowerShell)
 
 Open a PowerShell terminal at the repository root.
@@ -106,6 +114,8 @@ The Python execution feature uses the locally built `vesper-python-kernel:latest
 Browser automation uses the Compose `browser-worker` service. When running FastAPI directly on the host for development, start it with `docker compose up --build -d browser-worker` and set `BROWSER_WORKER_URL=http://127.0.0.1:8765` in `backend/.env`; the worker token must match the value shared with the container. Browser sessions are isolated by conversation, limited by `BROWSER_MAX_SESSIONS`, and expire after `BROWSER_SESSION_IDLE_MINUTES`. The browser does not reuse your desktop browser profile or its logins.
 
 Document generation and conversion use the Compose `document-worker` service. In a host-run FastAPI setup, point `DOCUMENT_WORKER_URL` at the worker container IP as described above; uploaded and generated files are persisted under `DOCUMENT_STORAGE_DIR`.
+
+QGIS map inspection and rendering use the Compose `gis-worker` service. Host-run FastAPI must point `GIS_WORKER_URL` at the worker container IP and use the matching `GIS_WORKER_TOKEN`; maps are stored alongside other conversation document assets.
 
 Kernel containers and upload volumes persist across backend restarts without sharing host application files with Python. CSV and Excel uploads are limited to 20 MB per file and 100 MB per conversation. The default maximum is 8 concurrent kernels, configurable with `PYTHON_MAX_SESSIONS`. Sessions are removed when a conversation is deleted, when explicitly deleted in the Python panel, or after the configured idle timeout.
 
@@ -153,5 +163,7 @@ The NVIDIA API key belongs only in `backend/.env`. Never add it to Vite variable
 Python code runs only in the isolated kernel containers; the API process never evaluates submitted code. The backend requires a trusted Docker Engine because it creates and manages those containers. Do not expose the Docker daemon to untrusted users.
 
 Office and PDF parsing runs only in the isolated document worker; the FastAPI process never opens uploaded document contents. The document worker has no outbound network access and is not published beyond the local host.
+
+Geospatial parsing and map rendering run in the isolated QGIS worker. Uploaded archives are checked for traversal paths, symlinks, expansion limits, and required Shapefile components before processing. The GIS worker has no outbound network access and accepts only bounded file uploads and declarative map parameters; it never runs LLM-provided Python code.
 
 stee1011

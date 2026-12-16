@@ -31,6 +31,14 @@ def office_archive(marker: str, include_macro: bool = False) -> bytes:
     return output.getvalue()
 
 
+def shapefile_archive(unsafe_path: str = "") -> bytes:
+    output = BytesIO()
+    with zipfile.ZipFile(output, "w") as archive:
+        for extension in ("shp", "shx", "dbf"):
+            archive.writestr(f"{unsafe_path}districts.{extension}", b"data")
+    return output.getvalue()
+
+
 class DocumentAssetTests(unittest.TestCase):
     def test_upload_names_are_reduced_to_a_safe_basename(self):
         self.assertEqual(_safe_uploaded_filename("../../quarterly report.PDF"), "quarterly report.pdf")
@@ -39,10 +47,17 @@ class DocumentAssetTests(unittest.TestCase):
     def test_upload_validation_checks_signature_and_office_structure(self):
         _validate_upload(b"%PDF-1.7\n", "report.pdf")
         _validate_upload(office_archive("xl/workbook.xml"), "sales.xlsx")
+        _validate_upload(b'{"type":"FeatureCollection","features":[]}', "districts.geojson")
+        _validate_upload(b"longitude,latitude,value\n-73.9,40.7,12\n", "points.csv")
+        _validate_upload(shapefile_archive(), "districts.zip")
         with self.assertRaises(HTTPException):
             _validate_upload(b"not a pdf", "report.pdf")
         with self.assertRaises(HTTPException):
             _validate_upload(office_archive("word/document.xml", include_macro=True), "report.docx")
+        with self.assertRaises(HTTPException):
+            _validate_upload(shapefile_archive("../"), "districts.zip")
+        with self.assertRaises(HTTPException):
+            _validate_upload(b'{"type":"Point"}', "invalid.geojson")
 
     def test_document_storage_blocks_traversal_and_removes_conversation_assets(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -71,16 +86,22 @@ class DocumentAssetTests(unittest.TestCase):
                 filename="report.docx",
                 file=BytesIO(office_archive("word/document.xml")),
             )
+            geospatial_file = UploadFile(
+                filename="districts.geojson",
+                file=BytesIO(b'{"type":"FeatureCollection","features":[]}'),
+            )
             with patch.object(settings, "document_storage_dir", directory):
                 result = asyncio.run(
-                    upload_documents(conversation.id, [uploaded_file], db, user)
+                    upload_documents(conversation.id, [uploaded_file, geospatial_file], db, user)
                 )
                 listed = list_documents(conversation.id, db, user)
                 downloaded = download_document(conversation.id, result[0]["id"], db, user)
 
-            self.assertEqual(len(result), 1)
+            self.assertEqual(len(result), 2)
             self.assertEqual(result[0]["filename"], "report.docx")
-            self.assertEqual(listed[0]["id"], result[0]["id"])
+            listed_by_name = {asset["filename"]: asset["id"] for asset in listed}
+            self.assertEqual(listed_by_name["report.docx"], result[0]["id"])
+            self.assertEqual(listed_by_name["districts.geojson"], result[1]["id"])
             self.assertTrue(Path(downloaded.path).is_file())
             downloaded_file = Path(downloaded.path)
             self.assertTrue(zipfile.is_zipfile(downloaded_file))

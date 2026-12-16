@@ -136,7 +136,19 @@ class BrowserToolCallTests(unittest.TestCase):
                 "browser_action",
                 "generate_document",
                 "convert_document",
+                "qgis_geospatial",
             },
+        )
+        tools_by_name = {
+            tool["function"]["name"]: tool["function"]
+            for tool in client.requests[0]["tools"]
+        }
+        self.assertIn("Python panel's Upload data", tools_by_name["execute_python"]["description"])
+        self.assertNotIn("/uploads/", tools_by_name["execute_python"]["description"])
+        self.assertIn("document_id shown in the attached-document context", tools_by_name["qgis_geospatial"]["description"])
+        self.assertIn(
+            "Files attached through Files & maps are not automatically available inside the Python kernel.",
+            client.requests[0]["messages"][0]["content"],
         )
         self.assertEqual(
             client.requests[0]["tool_choice"],

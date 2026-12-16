@@ -30,7 +30,7 @@ type Message = { id: number; role: 'user' | 'assistant'; content: string; reason
 type PythonOutput = { output_type: string; name?: string; text?: string; data?: Record<string, unknown>; ename?: string; evalue?: string; traceback?: string[] }
 type PythonExecution = { id: string; code: string; source: string; status: string; outputs: PythonOutput[]; error: string; created_at: string }
 type BrowserAction = { id: string; message_id: number; action: string; status: string; url: string; title: string; text: string; error: string; screenshot: string; pdf: string; created_at: string }
-type DocumentArtifact = { id: string; conversation_id: number; message_id: number | null; filename: string; media_type: string; size: number; kind: 'upload' | 'generated' | 'converted'; created_at: string }
+type DocumentArtifact = { id: string; conversation_id: number; message_id: number | null; filename: string; media_type: string; size: number; kind: 'upload' | 'generated' | 'converted' | 'map'; created_at: string }
 type ChatTimelineEntry =
   | { type: 'message'; message: Message; index: number }
   | { type: 'execution'; execution: PythonExecution; index: number }
@@ -47,7 +47,7 @@ const MAX_TOTAL_IMAGE_SIZE_BYTES = 12 * 1024 * 1024
 const MAX_DOCUMENT_COUNT = 4
 const MAX_DOCUMENT_SIZE_BYTES = 20 * 1024 * 1024
 const MAX_TOTAL_DOCUMENT_SIZE_BYTES = 40 * 1024 * 1024
-const SUPPORTED_DOCUMENT_EXTENSIONS = new Set(['.docx', '.xlsx', '.pptx', '.pdf'])
+const SUPPORTED_DOCUMENT_EXTENSIONS = new Set(['.docx', '.xlsx', '.pptx', '.pdf', '.geojson', '.gpkg', '.zip', '.csv', '.tif', '.tiff'])
 const authStory = 'Ideas often begin as fragments: a question, a stubborn problem, a note worth keeping. Vesper gives them room to become something clearer.'
 const CODE_LANGUAGE_ALIASES: Record<string, string> = { bash: 'bash', css: 'css', html: 'xml', js: 'javascript', json: 'json', py: 'python', python: 'python', sh: 'bash', sql: 'sql', ts: 'typescript', typescript: 'typescript', xml: 'xml' }
 
@@ -195,11 +195,37 @@ function BrowserActionCell({ action }: { action: BrowserAction }) {
 function DocumentArtifactCell({
   asset,
   onDownload,
+  token,
 }: {
   asset: DocumentArtifact
   onDownload: (asset: DocumentArtifact) => void
+  token: string
 }) {
-  const kindLabel = asset.kind === 'upload' ? 'Uploaded document' : asset.kind === 'converted' ? 'Converted document' : 'Generated document'
+  const [previewUrl, setPreviewUrl] = useState('')
+  const [previewError, setPreviewError] = useState('')
+  useEffect(() => {
+    if (asset.kind !== 'map') return
+    let cancelled = false
+    let objectUrl = ''
+    api(`/conversations/${asset.conversation_id}/documents/${asset.id}/download`, token)
+      .then(response => {
+        if (!response.ok) throw new Error('Map preview is unavailable.')
+        return response.blob()
+      })
+      .then(blob => {
+        objectUrl = URL.createObjectURL(blob)
+        if (cancelled) URL.revokeObjectURL(objectUrl)
+        else setPreviewUrl(objectUrl)
+      })
+      .catch(error => {
+        if (!cancelled) setPreviewError(error instanceof Error ? error.message : 'Map preview is unavailable.')
+      })
+    return () => {
+      cancelled = true
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [asset.conversation_id, asset.id, asset.kind, token])
+  const kindLabel = asset.kind === 'map' ? 'QGIS map' : asset.kind === 'upload' ? 'Uploaded file' : asset.kind === 'converted' ? 'Converted document' : 'Generated document'
   const extension = asset.filename.split('.').pop()?.toUpperCase() || 'FILE'
   const sizeLabel = asset.size < 1024 * 1024
     ? `${Math.max(1, Math.round(asset.size / 1024))} KB`
@@ -212,6 +238,9 @@ function DocumentArtifactCell({
         <span>{extension} · {sizeLabel}</span>
         <button type="button" onClick={() => onDownload(asset)}><Download size={14} />Download</button>
       </div>
+      {asset.kind === 'map' && (previewUrl
+        ? <img className="map-artifact-preview" src={previewUrl} alt={`Rendered map: ${asset.filename}`} />
+        : <p className="map-preview-status" role={previewError ? 'alert' : 'status'}>{previewError || 'Loading map preview…'}</p>)}
     </details>
   )
 }
@@ -1020,7 +1049,7 @@ function App() {
     for (const file of files) {
       const extension = file.name.slice(file.name.lastIndexOf('.')).toLowerCase()
       if (file.name.length > 255 || !SUPPORTED_DOCUMENT_EXTENSIONS.has(extension)) {
-        error = `${file.name} is not a supported DOCX, XLSX, PPTX, or PDF file.`
+        error = `${file.name} is not a supported Office, PDF, or GIS file.`
         continue
       }
       if (!file.size || file.size > MAX_DOCUMENT_SIZE_BYTES) {
@@ -1190,11 +1219,15 @@ function App() {
               : [...current, action])
           } else if (event === 'document_status') {
             const update = JSON.parse(data) as { action: string; status: string }
-            setDocumentActivity(
-              update.status === 'processing'
-                ? update.action === 'convert' ? 'Converting document…' : 'Creating document…'
-                : 'Document operation failed; Vesper is checking the error.',
-            )
+            const status = update.status === 'processing'
+              ? update.action === 'convert' ? 'Converting document…'
+                : update.action === 'qgis_inspect' ? 'Inspecting geospatial data with QGIS…'
+                  : update.action === 'qgis_render' ? 'Rendering map with QGIS…'
+                    : 'Creating document…'
+              : update.status === 'error'
+                ? 'Operation failed; Vesper is checking the error.'
+                : ''
+            setDocumentActivity(status)
           } else if (event === 'document_output') {
             const asset = JSON.parse(data) as DocumentArtifact
             setDocumentAssets(current => current.some(item => item.id === asset.id)
@@ -1378,7 +1411,7 @@ function App() {
                   ? <div className="python-execution-list" key={`python-${entry.execution.id}`}><PythonExecutionCell execution={entry.execution} /></div>
                   : entry.type === 'browser'
                     ? <div className="python-execution-list" key={`browser-${entry.action.id}`}><BrowserActionCell action={entry.action} /></div>
-                    : <div className="python-execution-list" key={`document-${entry.asset.id}`}><DocumentArtifactCell asset={entry.asset} onDownload={downloadDocument} /></div>)}
+                    : <div className="python-execution-list" key={`document-${entry.asset.id}`}><DocumentArtifactCell asset={entry.asset} onDownload={downloadDocument} token={token} /></div>)}
               <div ref={bottomRef} />
             </div>}
         </section>
@@ -1491,7 +1524,7 @@ function App() {
                     </button>
                     <div className="attachment-menu-divider" />
                     <button type="button" disabled={!canManageActiveConversation || streaming || documentFileBusy} onClick={() => documentInputRef.current?.click()}>
-                      <FileText size={17} /><span><b>PDFs & documents</b><small>{canManageActiveConversation ? 'DOCX, XLSX, PPTX, PDF · up to 20 MB each' : 'Only the conversation owner can upload'}</small></span>
+                      <FileText size={17} /><span><b>Files & maps</b><small>{canManageActiveConversation ? 'Office, PDF, GeoJSON, GeoPackage, Shapefile ZIP, CSV, GeoTIFF · up to 20 MB each' : 'Only the conversation owner can upload'}</small></span>
                     </button>
                     <button type="button" disabled><Mic size={17} /><span><b>Audio</b><small>Coming soon</small></span></button>
                     <button type="button" disabled><Video size={17} /><span><b>Video</b><small>Coming soon</small></span></button>
@@ -1502,7 +1535,7 @@ function App() {
               <button type="button" className={`attach-button browser-toggle ${browserMode ? 'active' : ''}`} onClick={() => setBrowserMode(mode => !mode)} title="Use the browser for the next message" aria-label="Use browser for the next message" aria-pressed={browserMode} disabled={streaming}><Globe2 size={16} /><span className="browser-toggle-label">Browser</span></button>
               <input ref={imageInputRef} className="file-input-hidden" type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple onChange={handleImageSelection} />
               <input ref={textInputRef} className="file-input-hidden" type="file" accept=".txt,.md,.py,.js,.ts,.tsx,.json,.csv" onChange={handleTextSelection} />
-              <input ref={documentInputRef} className="file-input-hidden" type="file" accept=".docx,.xlsx,.pptx,.pdf" multiple onChange={handleDocumentSelection} />
+              <input ref={documentInputRef} className="file-input-hidden" type="file" accept=".docx,.xlsx,.pptx,.pdf,.geojson,.gpkg,.zip,.csv,.tif,.tiff" multiple onChange={handleDocumentSelection} />
             </div>
             {streaming ? <button className="send-button stop" onClick={() => abortRef.current?.abort()} title="Stop generation"><Square size={15} fill="currentColor" /></button> : <button className="send-button" onClick={() => send()} disabled={!input.trim() && !pendingImages.length && !pendingDocuments.length} title="Send message"><Send size={16} /></button>}
           </div>

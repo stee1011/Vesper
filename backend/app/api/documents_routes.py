@@ -1,6 +1,9 @@
+import csv
 import io
+import json
 import logging
 import re
+import stat
 import unicodedata
 import uuid
 import zipfile
@@ -20,6 +23,7 @@ from ..core.document_runtime import (
     DocumentStorageError,
     document_manager,
 )
+from ..core.gis_runtime import GISProcessingError, gis_manager
 from ..models.database import (
     Conversation,
     DocumentAsset,
@@ -34,7 +38,12 @@ MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
 MAX_UPLOAD_COUNT = 4
 MAX_UPLOAD_BATCH_BYTES = 40 * 1024 * 1024
 MAX_CONVERSATION_BYTES = 100 * 1024 * 1024
-ALLOWED_EXTENSIONS = {".docx", ".xlsx", ".pptx", ".pdf"}
+ALLOWED_EXTENSIONS = {
+    ".docx", ".xlsx", ".pptx", ".pdf",
+    ".geojson", ".gpkg", ".zip", ".csv", ".tif", ".tiff",
+}
+OFFICE_EXTENSIONS = {".docx", ".xlsx", ".pptx", ".pdf"}
+GIS_EXTENSIONS = {".geojson", ".gpkg", ".zip", ".csv", ".tif", ".tiff"}
 ARCHIVE_MARKERS = {
     ".docx": "word/document.xml",
     ".xlsx": "xl/workbook.xml",
@@ -76,7 +85,10 @@ def _safe_uploaded_filename(filename: str) -> str:
     normalized = unicodedata.normalize("NFKC", basename)
     extension = Path(normalized).suffix.lower()
     if extension not in ALLOWED_EXTENSIONS:
-        raise HTTPException(status_code=415, detail="Upload a DOCX, XLSX, PPTX, or PDF file")
+        raise HTTPException(
+            status_code=415,
+            detail="Upload a DOCX, XLSX, PPTX, PDF, GeoJSON, GeoPackage, Shapefile ZIP, CSV, or GeoTIFF",
+        )
     stem = Path(normalized).stem
     stem = re.sub(r"[\x00-\x1f\x7f]", "", stem)
     stem = re.sub(r"[^\w .()-]+", "_", stem, flags=re.UNICODE).strip(" .")
@@ -92,6 +104,9 @@ def _validate_upload(data: bytes, filename: str) -> None:
     if extension == ".pdf":
         if not data.startswith(b"%PDF-"):
             raise HTTPException(status_code=415, detail="File content does not match the PDF extension")
+        return
+    if extension in GIS_EXTENSIONS:
+        _validate_geospatial_upload(data, extension)
         return
     if not data.startswith(b"PK"):
         raise HTTPException(status_code=415, detail="File content does not match the Office document extension")
@@ -115,6 +130,67 @@ def _validate_upload(data: bytes, filename: str) -> None:
                 raise HTTPException(status_code=415, detail="Macro-enabled Office files are not supported")
     except zipfile.BadZipFile as error:
         raise HTTPException(status_code=415, detail="Uploaded Office file is not a valid ZIP document") from error
+
+
+def _validate_geospatial_upload(data: bytes, extension: str) -> None:
+    if extension == ".geojson":
+        try:
+            geojson = json.loads(data)
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise HTTPException(status_code=415, detail="GeoJSON must contain valid UTF-8 JSON") from error
+        if not isinstance(geojson, dict) or geojson.get("type") not in {"Feature", "FeatureCollection"}:
+            raise HTTPException(status_code=415, detail="Upload a GeoJSON Feature or FeatureCollection")
+    elif extension == ".gpkg":
+        if not data.startswith(b"SQLite format 3\x00"):
+            raise HTTPException(status_code=415, detail="File content does not match the GeoPackage extension")
+    elif extension in {".tif", ".tiff"}:
+        if not (
+            data.startswith((b"II*\x00", b"MM\x00*"))
+            or data.startswith((b"II+\x00", b"MM\x00+"))
+        ):
+            raise HTTPException(status_code=415, detail="File content does not match the GeoTIFF extension")
+    elif extension == ".csv":
+        try:
+            columns = next(csv.reader(io.StringIO(data.decode("utf-8-sig"))), [])
+        except (UnicodeDecodeError, csv.Error) as error:
+            raise HTTPException(status_code=415, detail="CSV uploads must be valid UTF-8 text") from error
+        if not columns or len(columns) > 500:
+            raise HTTPException(status_code=415, detail="CSV must have between 1 and 500 columns")
+    elif extension == ".zip":
+        if not data.startswith(b"PK"):
+            raise HTTPException(status_code=415, detail="Shapefile archive must be a ZIP file")
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                entries = archive.infolist()
+                names: dict[str, set[str]] = {}
+                expanded_size = 0
+                for entry in entries:
+                    path = PurePosixPath(entry.filename.replace("\\", "/"))
+                    if (
+                        path.is_absolute()
+                        or ".." in path.parts
+                        or stat.S_ISLNK(entry.external_attr >> 16)
+                    ):
+                        raise HTTPException(status_code=415, detail="Shapefile ZIP contains an unsafe archive path")
+                    if entry.is_dir():
+                        continue
+                    expanded_size += entry.file_size
+                    if entry.file_size > max(entry.compress_size, 1) * 200:
+                        raise HTTPException(status_code=415, detail="Shapefile ZIP has an unsafe compression ratio")
+                    stem, separator, suffix = path.name.rpartition(".")
+                    if separator:
+                        names.setdefault(stem.casefold(), set()).add(suffix.casefold())
+                if (
+                    len(entries) > 2000
+                    or expanded_size > 100 * 1024 * 1024
+                    or not any({"shp", "shx", "dbf"} <= suffixes for suffixes in names.values())
+                ):
+                    raise HTTPException(
+                        status_code=415,
+                        detail="ZIP must contain a complete Shapefile (.shp, .shx, .dbf) within safety limits",
+                    )
+        except zipfile.BadZipFile as error:
+            raise HTTPException(status_code=415, detail="Shapefile archive is not a valid ZIP file") from error
 
 
 def _conversation_document_size(db: DbSession, conversation_id: int) -> int:
@@ -222,6 +298,8 @@ def convert_document_asset(
         source = db.get(DocumentAsset, document_id)
         if not source or source.conversation_id != conversation_id:
             raise DocumentProcessingError("Uploaded document was not found in this conversation.")
+        if Path(source.filename).suffix.lower() not in OFFICE_EXTENSIONS:
+            raise DocumentProcessingError("Only DOCX, XLSX, PPTX, and PDF files can be converted by LibreOffice.")
         source_path = document_manager.resolve_path(source.storage_path)
         if not source_path.is_file():
             raise DocumentProcessingError("The uploaded document is no longer available.")
@@ -235,6 +313,87 @@ def convert_document_asset(
             message_id,
             [(filename, media_type, content, "converted")],
         )[0]
+
+
+def _geospatial_source(
+    db: DbSession, conversation_id: int, document_id: str
+) -> tuple[str, bytes]:
+    source = db.get(DocumentAsset, document_id)
+    if (
+        not source
+        or source.conversation_id != conversation_id
+        or source.kind != "upload"
+        or Path(source.filename).suffix.lower() not in GIS_EXTENSIONS
+    ):
+        raise GISProcessingError("Geospatial upload was not found in this conversation.")
+    source_path = document_manager.resolve_path(source.storage_path)
+    if not source_path.is_file():
+        raise GISProcessingError("The uploaded geospatial file is no longer available.")
+    return source.filename, source_path.read_bytes()
+
+
+def inspect_geospatial_asset(
+    conversation_id: int, document_id: str, arguments: dict[str, Any]
+) -> dict[str, Any]:
+    if not isinstance(document_id, str) or not document_id:
+        raise GISProcessingError("Geospatial inspection requires a document ID.")
+    layer_name = arguments.get("layer_name", "")
+    longitude_field = arguments.get("longitude_field", "")
+    latitude_field = arguments.get("latitude_field", "")
+    if not all(isinstance(value, str) for value in (layer_name, longitude_field, latitude_field)):
+        raise GISProcessingError("Layer and coordinate field names must be strings.")
+    with DbSession(engine) as db:
+        filename, content = _geospatial_source(db, conversation_id, document_id)
+        return gis_manager.inspect(
+            filename, content, layer_name, longitude_field, latitude_field
+        )
+
+
+def render_geospatial_asset(
+    conversation_id: int,
+    message_id: int,
+    document_id: str,
+    arguments: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    if not isinstance(document_id, str) or not document_id:
+        raise GISProcessingError("Map rendering requires a document ID.")
+    fields = {
+        key: arguments.get(key, "")
+        for key in ("title", "field_name", "style", "layer_name", "longitude_field", "latitude_field")
+    }
+    if not all(isinstance(value, str) for value in fields.values()):
+        raise GISProcessingError("Map title, layer, style, and field values must be strings.")
+    if any(len(fields[key]) > limit for key, limit in {
+        "title": 160,
+        "field_name": 128,
+        "layer_name": 128,
+        "longitude_field": 128,
+        "latitude_field": 128,
+    }.items()):
+        raise GISProcessingError("Map titles are limited to 160 characters and layer or field names to 128.")
+    if fields["style"] not in {"", "auto", "choropleth", "categories", "points", "raster"}:
+        raise GISProcessingError("Choose auto, choropleth, categories, points, or raster styling.")
+    with DbSession(engine) as db:
+        filename, content = _geospatial_source(db, conversation_id, document_id)
+        metadata, image = gis_manager.render(
+            filename,
+            content,
+            title=fields["title"],
+            field_name=fields["field_name"],
+            style=fields["style"] or "auto",
+            layer_name=fields["layer_name"],
+            longitude_field=fields["longitude_field"],
+            latitude_field=fields["latitude_field"],
+        )
+        safe_title = re.sub(r"[^\w .()-]+", "_", fields["title"], flags=re.UNICODE).strip(" .")
+        filename = f"{(safe_title or 'QGIS map')[:200]}.png"
+        asset = _store_assets(
+            db,
+            conversation_id,
+            message_id,
+            [(filename, "image/png", image, "map")],
+        )[0]
+        return metadata, asset
 
 
 @router.post("/conversations/{conversation_id}/documents")
@@ -264,6 +423,12 @@ async def upload_documents(
                     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                    ".geojson": "application/geo+json",
+                    ".gpkg": "application/geopackage+sqlite3",
+                    ".zip": "application/zip",
+                    ".csv": "text/csv",
+                    ".tif": "image/tiff",
+                    ".tiff": "image/tiff",
                 }[Path(filename).suffix.lower()],
                 data,
                 "upload",

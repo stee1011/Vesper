@@ -74,6 +74,41 @@ services:
     networks:
       - document-internal
 
+  gis-worker:
+    image: vesper-gis-worker:latest
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.gis
+    environment:
+      GIS_WORKER_TOKEN: "${GIS_WORKER_TOKEN:-local-development-gis-worker}"
+      HOME: /tmp
+      XDG_CACHE_HOME: /tmp/.cache
+      QGIS_CUSTOM_CONFIG_PATH: /tmp/qgis
+      MPLCONFIGDIR: /tmp/matplotlib
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g,uid=1000,gid=1000
+    mem_limit: 2g
+    cpus: 2
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test:
+        - CMD
+        - /usr/bin/python3
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8767/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    networks:
+      - gis-internal
+
   backend:
     image: vesper-backend:latest
     build:
@@ -90,6 +125,8 @@ services:
       DOCUMENT_WORKER_URL: http://document-worker:8766
       DOCUMENT_WORKER_TOKEN: "${DOCUMENT_WORKER_TOKEN:-local-development-document-worker}"
       DOCUMENT_STORAGE_DIR: /data/documents
+      GIS_WORKER_URL: http://gis-worker:8767
+      GIS_WORKER_TOKEN: "${GIS_WORKER_TOKEN:-local-development-gis-worker}"
       CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost:5173}"
     volumes:
       - ./backend/data:/data
@@ -100,6 +137,8 @@ services:
       browser-worker:
         condition: service_healthy
       document-worker:
+        condition: service_healthy
+      gis-worker:
         condition: service_healthy
     healthcheck:
       test:
@@ -115,6 +154,7 @@ services:
     networks:
       - vesper
       - document-internal
+      - gis-internal
 
   frontend:
     image: vesper-frontend:latest
@@ -135,5 +175,8 @@ networks:
   vesper:
     driver: bridge
   document-internal:
+    driver: bridge
+    internal: true
+  gis-internal:
     driver: bridge
     internal: true
