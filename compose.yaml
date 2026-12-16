@@ -43,6 +43,37 @@ services:
     networks:
       - vesper
 
+  document-worker:
+    image: vesper-document-worker:latest
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.documents
+    environment:
+      DOCUMENT_WORKER_TOKEN: "${DOCUMENT_WORKER_TOKEN:-local-development-document-worker}"
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g,uid=1000,gid=1000
+    mem_limit: 2g
+    cpus: 2
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8766/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - document-internal
+
   backend:
     image: vesper-backend:latest
     build:
@@ -56,6 +87,9 @@ services:
       PYTHON_KERNEL_IMAGE: vesper-python-kernel:latest
       PYTHON_KERNEL_BACKEND_CONTAINER: vesper-backend
       BROWSER_WORKER_URL: http://browser-worker:8765
+      DOCUMENT_WORKER_URL: http://document-worker:8766
+      DOCUMENT_WORKER_TOKEN: "${DOCUMENT_WORKER_TOKEN:-local-development-document-worker}"
+      DOCUMENT_STORAGE_DIR: /data/documents
       CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost:5173}"
     volumes:
       - ./backend/data:/data
@@ -64,6 +98,8 @@ services:
       kernel-image:
         condition: service_completed_successfully
       browser-worker:
+        condition: service_healthy
+      document-worker:
         condition: service_healthy
     healthcheck:
       test:
@@ -78,6 +114,7 @@ services:
     restart: unless-stopped
     networks:
       - vesper
+      - document-internal
 
   frontend:
     image: vesper-frontend:latest
@@ -97,3 +134,6 @@ services:
 networks:
   vesper:
     driver: bridge
+  document-internal:
+    driver: bridge
+    internal: true

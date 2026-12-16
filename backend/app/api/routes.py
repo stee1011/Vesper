@@ -17,6 +17,7 @@ from ..core.multimodal import build_multimodal_content
 from ..core.model_requests import apply_model_overrides
 from ..core.model_registry import decrypt_api_key, get_registered_model, is_developer, supports_images
 from ..core.browser_runtime import BrowserRuntimeUnavailable, browser_manager
+from ..core.document_runtime import DocumentRuntimeUnavailable, document_manager
 from ..core.python_runtime import PythonRuntimeUnavailable, python_kernel_manager
 from ..models.database import (
     get_db,
@@ -24,6 +25,7 @@ from ..models.database import (
     Conversation,
     Message,
     MessageAttachment,
+    DocumentAsset,
     BrowserAction,
     UserSettings,
     PremiumEntitlement,
@@ -31,6 +33,10 @@ from ..models.database import (
 )
 from .python_routes import execute_tool_code
 from .browser_routes import record_browser_action
+from .documents_routes import (
+    convert_document_asset,
+    generate_document_assets,
+)
 from ..schemas.schemas import (
     RegisterRequest, LoginRequest, TokenResponse, UserResponse,
     ConversationCreate, ConversationUpdate, ConversationModelUpdate, ConversationResponse,
@@ -41,6 +47,7 @@ from ..schemas.schemas import (
 router = APIRouter()
 logger = logging.getLogger(__name__)
 MAX_BROWSER_ACTIONS_PER_RESPONSE = 12
+MAX_DOCUMENT_ACTIONS_PER_RESPONSE = 4
 BROWSER_INTENT_PATTERN = re.compile(
     r"\b(?:open|visit|browse|navigate|inspect|read|summarize|click|fill|screenshot|capture|pdf)\b",
     re.IGNORECASE,
@@ -64,6 +71,13 @@ def _close_browser_session(user_id: int, conversation_id: int) -> None:
         browser_manager.execute(user_id, conversation_id, "close")
     except BrowserRuntimeUnavailable as error:
         logger.warning("Could not close browser session for conversation %s: %s", conversation_id, error)
+
+
+def _remove_conversation_documents(conversation_id: int) -> None:
+    try:
+        document_manager.remove_conversation(conversation_id)
+    except (OSError, ValueError):
+        logger.exception("Could not remove documents for conversation %s", conversation_id)
 
 
 def accessible_conversation(db: Session, conversation_id: int, user: User) -> Conversation:
@@ -169,6 +183,8 @@ def delete_account(db: Session = Depends(get_db), user: User = Depends(get_curre
         db.execute(delete(BrowserAction).where(BrowserAction.conversation_id.in_(conversation_ids)))
     db.delete(user)
     db.commit()
+    for conversation_id in conversation_ids:
+        _remove_conversation_documents(conversation_id)
     return {"status": "ok"}
 
 
@@ -274,6 +290,7 @@ def delete_conversation(conversation_id: int, db: Session = Depends(get_db), use
     db.execute(delete(BrowserAction).where(BrowserAction.conversation_id == conversation_id))
     db.delete(conversation)
     db.commit()
+    _remove_conversation_documents(conversation_id)
     return {"status": "ok"}
 
 
@@ -295,6 +312,17 @@ def add_message(conversation_id: int, payload: MessageCreate, db: Session = Depe
         if not supports_images(db, conversation.model):
             raise HTTPException(status_code=400, detail="The selected model does not support image input")
         validate_model_access(conversation.model, db, user)
+    attached_documents = []
+    if payload.document_ids:
+        attached_documents = db.scalars(
+            select(DocumentAsset).where(
+                DocumentAsset.id.in_(payload.document_ids),
+                DocumentAsset.conversation_id == conversation_id,
+                DocumentAsset.kind == "upload",
+            )
+        ).all()
+        if len(attached_documents) != len(payload.document_ids):
+            raise HTTPException(status_code=404, detail="One or more attached documents were not found")
     message = Message(
         conversation_id=conversation_id,
         role="user",
@@ -302,6 +330,10 @@ def add_message(conversation_id: int, payload: MessageCreate, db: Session = Depe
         attachments=create_message_attachments(payload),
     )
     db.add(message)
+    db.flush()
+    for asset in attached_documents:
+        if asset.message_id is None:
+            asset.message_id = message.id
     db.commit()
     db.refresh(message)
     return message
@@ -330,8 +362,18 @@ def delete_message(message_id: int, db: Session = Depends(get_db), user: User = 
     if not conversation or conversation.user_id != user.id:
         raise HTTPException(status_code=404, detail="Message not found")
     db.execute(delete(BrowserAction).where(BrowserAction.message_id == message_id))
+    assets = db.scalars(
+        select(DocumentAsset).where(DocumentAsset.message_id == message_id)
+    ).all()
+    for asset in assets:
+        db.delete(asset)
     db.delete(message)
     db.commit()
+    for asset in assets:
+        try:
+            document_manager.remove_asset(asset.storage_path)
+        except (OSError, ValueError):
+            logger.exception("Could not remove document %s when deleting message %s", asset.id, message_id)
     return {"status": "ok"}
 
 
@@ -371,6 +413,19 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
         raise HTTPException(status_code=400, detail="The selected model does not support image input")
     if payload.attachments:
         validate_model_access(model, db, user)
+    uploaded_documents = []
+    if payload.document_ids:
+        uploaded_documents = db.scalars(
+            select(DocumentAsset).where(
+                DocumentAsset.id.in_(payload.document_ids),
+                DocumentAsset.conversation_id == conversation_id,
+            )
+        ).all()
+        if (
+            len(uploaded_documents) != len(payload.document_ids)
+            or any(document.kind != "upload" for document in uploaded_documents)
+        ):
+            raise HTTPException(status_code=404, detail="One or more attached documents were not found")
 
     user_message = Message(
         conversation_id=conversation_id,
@@ -380,6 +435,9 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
     )
     db.add(user_message)
     db.flush()
+    for document in uploaded_documents:
+        if document.message_id is None:
+            document.message_id = user_message.id
     assistant = Message(conversation_id=conversation_id, role="assistant", content="", reasoning_content="", status="streaming")
     db.add(assistant)
     db.commit()
@@ -387,12 +445,12 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
 
     if conversation.title == "New conversation":
         title = payload.content.strip().replace("\n", " ")[:60]
-        conversation.title = title or "Image message"
+        conversation.title = title or ("Document request" if payload.document_ids else "Image message")
         db.commit()
 
     history = db.scalars(
         select(Message)
-        .options(selectinload(Message.attachments))
+        .options(selectinload(Message.attachments), selectinload(Message.documents))
         .where(Message.conversation_id == conversation_id)
         .order_by(Message.id.asc())
     ).all()
@@ -406,6 +464,22 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
     registered_model = get_registered_model(db, model)
     force_browser_tool = _should_force_browser_tool(payload.content, payload.browser_mode)
     model_messages = [{"role": "system", "content": SYSTEM_INSTRUCTIONS}]
+    unattached_documents = db.scalars(
+        select(DocumentAsset).where(
+            DocumentAsset.conversation_id == conversation_id,
+            DocumentAsset.message_id.is_(None),
+            DocumentAsset.kind == "upload",
+        )
+    ).all()
+    if unattached_documents:
+        available_files = "\n".join(
+            f"- {document.filename} (document_id: {document.id})"
+            for document in unattached_documents
+        )
+        model_messages.append({
+            "role": "system",
+            "content": f"Available uploaded documents in this conversation:\n{available_files}",
+        })
     for message in history:
         if message.status == "streaming" and message.id == assistant.id:
             continue
@@ -414,6 +488,14 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
             if image_input_supported and attachment.id in recent_image_ids
         ]
         message_content = message.content
+        if message.documents:
+            document_context = "\n".join(
+                f"- {document.filename} (document_id: {document.id}, type: {document.kind})"
+                for document in message.documents
+            )
+            message_content = (
+                f"{message_content}\n\n[Attached documents]\n{document_context}".strip()
+            )
         if message.role == "user" and message.attachments:
             if not image_input_supported:
                 unavailable_note = "[An image was attached earlier, but this model cannot inspect images.]"
@@ -496,13 +578,103 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                     },
                 },
             }
+            document_generate_tool = {
+                "type": "function",
+                "function": {
+                    "name": "generate_document",
+                    "description": "Create a professionally formatted DOCX, XLSX, PPTX, or PDF file when the user explicitly asks for a document. Provide Markdown in content for DOCX/PDF, structured sheets for XLSX, and titled slides with bullets for PPTX. Set also_pdf only when a PDF companion is requested.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "format": {
+                                "type": "string",
+                                "enum": ["docx", "xlsx", "pptx", "pdf"],
+                            },
+                            "title": {"type": "string"},
+                            "content": {
+                                "type": "string",
+                                "description": "Markdown document body for DOCX or PDF",
+                            },
+                            "sheets": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "name": {"type": "string"},
+                                        "columns": {
+                                            "type": "array",
+                                            "items": {"type": "string"},
+                                        },
+                                        "rows": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "array",
+                                                "items": {
+                                                    "type": ["string", "number", "boolean", "null"]
+                                                },
+                                            },
+                                        },
+                                    },
+                                    "required": ["name", "columns", "rows"],
+                                    "additionalProperties": False,
+                                },
+                            },
+                            "slides": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "title": {"type": "string"},
+                                        "bullets": {
+                                            "type": "array",
+                                            "items": {"type": "string"},
+                                        },
+                                    },
+                                    "required": ["title", "bullets"],
+                                    "additionalProperties": False,
+                                },
+                            },
+                            "also_pdf": {
+                                "type": "boolean",
+                                "description": "Also export the generated Office document as PDF",
+                            },
+                        },
+                        "required": ["format", "title"],
+                        "additionalProperties": False,
+                    },
+                },
+            }
+            document_convert_tool = {
+                "type": "function",
+                "function": {
+                    "name": "convert_document",
+                    "description": "Convert a document already attached to this conversation. DOCX, XLSX, and PPTX can be exported to PDF. PDF can be imported to DOCX on a best-effort basis; layout and formatting may be lost.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "document_id": {
+                                "type": "string",
+                                "description": "Exact document_id shown in the attached document context",
+                            },
+                            "output_format": {"type": "string", "enum": ["pdf", "docx"]},
+                        },
+                        "required": ["document_id", "output_format"],
+                        "additionalProperties": False,
+                    },
+                },
+            }
             request_base = {
                 "model": model,
                 "temperature": settings_row.temperature if settings_row else 1,
                 "top_p": settings_row.top_p if settings_row else 1,
                 "max_tokens": max(configured_max_tokens, 4096) if model == settings.premium_model else configured_max_tokens,
                 "stream": True,
-                "tools": [python_tool, browser_tool],
+                "tools": [
+                    python_tool,
+                    browser_tool,
+                    document_generate_tool,
+                    document_convert_tool,
+                ],
                 "tool_choice": "auto",
             }
             apply_model_overrides(
@@ -516,12 +688,13 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
             )
             async with httpx.AsyncClient(timeout=httpx.Timeout(120.0)) as client:
                 browser_action_count = 0
+                document_action_count = 0
                 while True:
-                    available_tools = (
-                        [python_tool]
-                        if browser_action_count >= MAX_BROWSER_ACTIONS_PER_RESPONSE
-                        else [python_tool, browser_tool]
-                    )
+                    available_tools = [python_tool]
+                    if browser_action_count < MAX_BROWSER_ACTIONS_PER_RESPONSE:
+                        available_tools.append(browser_tool)
+                    if document_action_count < MAX_DOCUMENT_ACTIONS_PER_RESPONSE:
+                        available_tools.extend([document_generate_tool, document_convert_tool])
                     request_body = {
                         **request_base,
                         "tools": available_tools,
@@ -693,9 +866,66 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                                     tool_result["screenshot"] = "Screenshot captured and attached to the chat."
                                 if result.get("pdf"):
                                     tool_result["pdf"] = "PDF generated and attached to the chat."
+                            elif name in {"generate_document", "convert_document"}:
+                                document_action_count += 1
+                                if document_action_count > MAX_DOCUMENT_ACTIONS_PER_RESPONSE:
+                                    raise ValueError("Document action limit reached for this response.")
+                                action = "generate" if name == "generate_document" else "convert"
+                                yield (
+                                    "event: document_status\ndata: "
+                                    f"{json.dumps({'action': action, 'status': 'processing'}, ensure_ascii=False)}\n\n"
+                                )
+                                try:
+                                    if name == "generate_document":
+                                        assets = await asyncio.to_thread(
+                                            generate_document_assets,
+                                            conversation_id,
+                                            assistant.id,
+                                            arguments,
+                                        )
+                                    else:
+                                        document_id = arguments.get("document_id")
+                                        output_format = arguments.get("output_format")
+                                        if not isinstance(document_id, str) or not isinstance(output_format, str):
+                                            raise ValueError("Document conversion requires a document ID and output format.")
+                                        asset = await asyncio.to_thread(
+                                            convert_document_asset,
+                                            conversation_id,
+                                            assistant.id,
+                                            document_id,
+                                            output_format,
+                                        )
+                                        assets = [asset]
+                                except (DocumentRuntimeUnavailable, ValueError):
+                                    yield (
+                                        "event: document_status\ndata: "
+                                        f"{json.dumps({'action': action, 'status': 'error'}, ensure_ascii=False)}\n\n"
+                                    )
+                                    raise
+                                for asset in assets:
+                                    yield (
+                                        "event: document_output\ndata: "
+                                        f"{json.dumps(asset, ensure_ascii=False)}\n\n"
+                                    )
+                                tool_result = {
+                                    "status": "complete",
+                                    "documents": [
+                                        {
+                                            "id": asset["id"],
+                                            "filename": asset["filename"],
+                                            "kind": asset["kind"],
+                                        }
+                                        for asset in assets
+                                    ],
+                                }
                             else:
                                 raise ValueError("Unsupported tool request.")
-                        except (ValueError, json.JSONDecodeError, PythonRuntimeUnavailable) as error:
+                        except (
+                            ValueError,
+                            json.JSONDecodeError,
+                            PythonRuntimeUnavailable,
+                            DocumentRuntimeUnavailable,
+                        ) as error:
                             tool_result = {"status": "error", "error": str(error), "outputs": []}
                         except BrowserRuntimeUnavailable as error:
                             tool_result = {"status": "error", "error": str(error), "outputs": []}

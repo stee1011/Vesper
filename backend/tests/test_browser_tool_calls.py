@@ -131,7 +131,12 @@ class BrowserToolCallTests(unittest.TestCase):
         self.assertEqual(execute.call_args.args[2:], ("navigate", "https://example.com", "", ""))
         self.assertEqual(
             {tool["function"]["name"] for tool in client.requests[0]["tools"]},
-            {"execute_python", "browser_action"},
+            {
+                "execute_python",
+                "browser_action",
+                "generate_document",
+                "convert_document",
+            },
         )
         self.assertEqual(
             client.requests[0]["tool_choice"],

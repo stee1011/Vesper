@@ -17,6 +17,76 @@
   box-shadow: 3px 4px 12px rgba(89, 72, 58, 0.06);
 }
 
+.document-artifact-card {
+  display: grid;
+  gap: 9px;
+  width: min(100%, 780px);
+  margin: 8px 0;
+  padding: 11px 13px;
+  border: 1px solid rgba(114, 81, 61, 0.16);
+  border-radius: 12px;
+  background: #fffefa;
+  box-shadow: 3px 4px 12px rgba(89, 72, 58, 0.06);
+}
+
+.document-artifact-card > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--vesper-brown-dark);
+  cursor: pointer;
+  list-style: none;
+}
+
+.document-artifact-card > summary::-webkit-details-marker {
+  display: none;
+}
+
+.document-artifact-card > summary span {
+  flex: 1;
+}
+
+.document-artifact-card > summary small,
+.document-artifact-details > span {
+  color: #77716c;
+  font-size: 11px;
+}
+
+.document-artifact-details {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.document-artifact-details > strong {
+  min-width: 0;
+  overflow: hidden;
+  color: #37312d;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.document-artifact-details > button {
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  padding: 0 9px;
+  border: 1px solid #e3dcd4;
+  border-radius: 7px;
+  background: #fff;
+  color: var(--vesper-brown-dark);
+  font-size: 11px;
+}
+
+.document-artifact-details > button:hover {
+  background: var(--vesper-sand);
+}
+
 .browser-action-card.error {
   border-color: rgba(180, 55, 55, 0.35);
 }
@@ -2115,6 +2185,64 @@
   color: var(--chat-text);
 }
 
+.pending-documents {
+  display: flex;
+  width: min(800px, 100%);
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 auto 8px;
+}
+
+.pending-document {
+  display: flex;
+  max-width: min(420px, 100%);
+  min-height: 42px;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--chat-line);
+  border-radius: 11px;
+  background: var(--chat-surface);
+  padding: 5px 7px;
+  color: var(--chat-muted);
+}
+
+.pending-document span {
+  overflow: hidden;
+  color: var(--chat-text);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pending-document small {
+  flex: none;
+  font-size: 10px;
+}
+
+.pending-document button {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--chat-muted);
+}
+
+.pending-document button:hover {
+  background: var(--chat-accent-soft);
+  color: var(--chat-text);
+}
+
+.document-activity {
+  width: min(800px, 100%);
+  margin: 0 auto 8px;
+  color: var(--chat-muted);
+  font-size: 11px;
+}
+
 .attachment-error {
   width: min(800px, 100%);
   margin: 0 auto 8px;
@@ -2345,8 +2473,10 @@ html[data-theme="dark"] .prompt-grid button,
 html[data-theme="dark"] .composer,
 html[data-theme="dark"] .model-picker-trigger,
 html[data-theme="dark"] .browser-action-card,
+html[data-theme="dark"] .document-artifact-card,
 html[data-theme="dark"] .python-panel,
 html[data-theme="dark"] .python-execution-cell,
+html[data-theme="dark"] .pending-document,
 html[data-theme="dark"] .settings-modal,
 html[data-theme="dark"] .developer-modal,
 html[data-theme="dark"] .model-menu,
@@ -2400,6 +2530,9 @@ html[data-theme="dark"] .python-stream {
 html[data-theme="dark"] .browser-action-card > summary,
 html[data-theme="dark"] .browser-action-link,
 html[data-theme="dark"] .browser-action-download,
+html[data-theme="dark"] .document-artifact-card > summary,
+html[data-theme="dark"] .document-artifact-details > strong,
+html[data-theme="dark"] .document-artifact-details > button,
 html[data-theme="dark"] .python-panel-heading strong,
 html[data-theme="dark"] .python-panel-notice,
 html[data-theme="dark"] .python-execution-cell > summary {
@@ -2407,6 +2540,8 @@ html[data-theme="dark"] .python-execution-cell > summary {
 }
 
 html[data-theme="dark"] .browser-action-card > summary small,
+html[data-theme="dark"] .document-artifact-card > summary small,
+html[data-theme="dark"] .document-artifact-details > span,
 html[data-theme="dark"] .python-panel-heading small,
 html[data-theme="dark"] .python-execution-cell summary small {
   color: var(--chat-muted);
@@ -2419,6 +2554,7 @@ html[data-theme="dark"] .python-image-output {
 }
 
 html[data-theme="dark"] .python-panel-tools button,
+html[data-theme="dark"] .document-artifact-details > button,
 html[data-theme="dark"] .settings-modal select,
 html[data-theme="dark"] .settings-modal input:not([type="range"]),
 html[data-theme="dark"] .developer-model-form input:not([type="checkbox"]),
@@ -2431,6 +2567,11 @@ html[data-theme="dark"] .premium-unlock-form input {
 
 html[data-theme="dark"] .python-panel-tools button {
   color: var(--chat-title);
+}
+
+html[data-theme="dark"] .document-artifact-details > button {
+  background: var(--chat-surface);
+  border-color: var(--chat-line);
 }
 
 html[data-theme="dark"] .python-stream.is-stderr,

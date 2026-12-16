@@ -115,3 +115,11 @@ Structured diagrams:
 - When a user asks for a flowchart, process diagram, sequence diagram, or mind map, provide a short explanation and a fenced `mermaid` block.
 - Use valid Mermaid syntax for `flowchart TD`, `sequenceDiagram`, or `mindmap`, with concise labels and clear relationships.
 - In flowcharts, connect relevant steps with arrows and label decision branches (for example, `Yes` and `No`). Avoid ASCII-art diagrams, HTML, and styling directives."""
+
+SYSTEM_INSTRUCTIONS += """
+
+Document generation and conversion:
+- Use `generate_document` when the user asks for an editable DOCX, XLSX, PPTX, or PDF. Use structured spreadsheet sheets for XLSX and concise titled slides with bullets for PPTX; use Markdown content for DOCX or PDF.
+- Use `convert_document` for a file attached to this conversation. Office files can be exported to PDF; PDF-to-DOCX is best-effort and may lose layout. Do not promise faithful PDF-to-spreadsheet or PDF-to-presentation reconstruction.
+- Uploaded files are isolated document assets identified by the IDs shown in conversation context. Never invent IDs or claim a conversion succeeded unless the tool returns a downloadable artifact.
+- Keep generated documents professional, well structured, and grounded in information the user supplied. Clearly mark illustrative assumptions rather than inventing facts."""

@@ -25,14 +25,17 @@ const API = '/api'
 type Conversation = { id: number; user_id: number; title: string; model: string; created_at: string; updated_at: string }
 type ImageAttachment = { id?: number; name: string; media_type: string; data_url: string }
 type PendingImage = { id: string; file: File; previewUrl: string }
+type PendingDocument = { id: string; file: File }
 type Message = { id: number; role: 'user' | 'assistant'; content: string; reasoning_content: string; status: string; created_at: string; attachments?: ImageAttachment[] }
 type PythonOutput = { output_type: string; name?: string; text?: string; data?: Record<string, unknown>; ename?: string; evalue?: string; traceback?: string[] }
 type PythonExecution = { id: string; code: string; source: string; status: string; outputs: PythonOutput[]; error: string; created_at: string }
 type BrowserAction = { id: string; message_id: number; action: string; status: string; url: string; title: string; text: string; error: string; screenshot: string; pdf: string; created_at: string }
+type DocumentArtifact = { id: string; conversation_id: number; message_id: number | null; filename: string; media_type: string; size: number; kind: 'upload' | 'generated' | 'converted'; created_at: string }
 type ChatTimelineEntry =
   | { type: 'message'; message: Message; index: number }
   | { type: 'execution'; execution: PythonExecution; index: number }
   | { type: 'browser'; action: BrowserAction; index: number }
+  | { type: 'document'; asset: DocumentArtifact; index: number }
 type User = { id: number; username: string; email: string; is_developer: boolean }
 type ModelOption = { id: string; name: string; tier: 'standard' | 'premium'; description: string; supports_images: boolean }
 type ModelCatalog = { premium_enabled: boolean; premium_configured: boolean; models: ModelOption[] }
@@ -41,6 +44,10 @@ const SUPPORTED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 
 const MAX_IMAGE_COUNT = 4
 const MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024
 const MAX_TOTAL_IMAGE_SIZE_BYTES = 12 * 1024 * 1024
+const MAX_DOCUMENT_COUNT = 4
+const MAX_DOCUMENT_SIZE_BYTES = 20 * 1024 * 1024
+const MAX_TOTAL_DOCUMENT_SIZE_BYTES = 40 * 1024 * 1024
+const SUPPORTED_DOCUMENT_EXTENSIONS = new Set(['.docx', '.xlsx', '.pptx', '.pdf'])
 const authStory = 'Ideas often begin as fragments: a question, a stubborn problem, a note worth keeping. Vesper gives them room to become something clearer.'
 const CODE_LANGUAGE_ALIASES: Record<string, string> = { bash: 'bash', css: 'css', html: 'xml', js: 'javascript', json: 'json', py: 'python', python: 'python', sh: 'bash', sql: 'sql', ts: 'typescript', typescript: 'typescript', xml: 'xml' }
 
@@ -185,7 +192,36 @@ function BrowserActionCell({ action }: { action: BrowserAction }) {
   )
 }
 
-function buildChatTimeline(messages: Message[], executions: PythonExecution[], browserActions: BrowserAction[]): ChatTimelineEntry[] {
+function DocumentArtifactCell({
+  asset,
+  onDownload,
+}: {
+  asset: DocumentArtifact
+  onDownload: (asset: DocumentArtifact) => void
+}) {
+  const kindLabel = asset.kind === 'upload' ? 'Uploaded document' : asset.kind === 'converted' ? 'Converted document' : 'Generated document'
+  const extension = asset.filename.split('.').pop()?.toUpperCase() || 'FILE'
+  const sizeLabel = asset.size < 1024 * 1024
+    ? `${Math.max(1, Math.round(asset.size / 1024))} KB`
+    : `${(asset.size / (1024 * 1024)).toFixed(1)} MB`
+  return (
+    <details className={`document-artifact-card ${asset.kind}`} open>
+      <summary><FileText size={14} /><span>{kindLabel}</span><small>{extension}</small></summary>
+      <div className="document-artifact-details">
+        <strong title={asset.filename}>{asset.filename}</strong>
+        <span>{extension} · {sizeLabel}</span>
+        <button type="button" onClick={() => onDownload(asset)}><Download size={14} />Download</button>
+      </div>
+    </details>
+  )
+}
+
+function buildChatTimeline(
+  messages: Message[],
+  executions: PythonExecution[],
+  browserActions: BrowserAction[],
+  documents: DocumentArtifact[],
+): ChatTimelineEntry[] {
   const timestamp = (value: string) => Date.parse(/[zZ]|[+-]\d{2}:?\d{2}$/.test(value) ? value : `${value}Z`)
   const orderedMessages = messages
     .map((message, index) => ({ message, index }))
@@ -195,6 +231,8 @@ function buildChatTimeline(messages: Message[], executions: PythonExecution[], b
   const unassignedExecutions: PythonExecution[] = []
   const browserActionsByAssistant = new Map<number, BrowserAction[]>()
   const unassignedBrowserActions: BrowserAction[] = []
+  const documentsByMessage = new Map<number, DocumentArtifact[]>()
+  const unassignedDocuments: DocumentArtifact[] = []
 
   for (const execution of orderedExecutions) {
     const executionTime = timestamp(execution.created_at)
@@ -228,6 +266,31 @@ function buildChatTimeline(messages: Message[], executions: PythonExecution[], b
     browserActionsByAssistant.set(assistantMessage.id, assistantActions)
   }
 
+  for (const asset of documents) {
+    let message = asset.message_id
+      ? orderedMessages.find(entry => entry.message.id === asset.message_id)?.message
+      : undefined
+    if (!message) {
+      if (asset.kind === 'upload') {
+        message = orderedMessages.find(entry =>
+          entry.message.role === 'user' && timestamp(entry.message.created_at) >= timestamp(asset.created_at)
+        )?.message
+      } else {
+        const precedingAssistants = orderedMessages.filter(entry =>
+          entry.message.role === 'assistant' && timestamp(entry.message.created_at) <= timestamp(asset.created_at)
+        )
+        message = precedingAssistants[precedingAssistants.length - 1]?.message
+      }
+    }
+    if (!message) {
+      unassignedDocuments.push(asset)
+      continue
+    }
+    const messageDocuments = documentsByMessage.get(message.id) || []
+    messageDocuments.push(asset)
+    documentsByMessage.set(message.id, messageDocuments)
+  }
+
   const timeline: ChatTimelineEntry[] = []
   for (const { message, index } of orderedMessages) {
     if (message.role === 'assistant') {
@@ -237,8 +300,16 @@ function buildChatTimeline(messages: Message[], executions: PythonExecution[], b
       for (const action of browserActionsByAssistant.get(message.id) || []) {
         timeline.push({ type: 'browser', action, index })
       }
+      for (const asset of documentsByMessage.get(message.id) || []) {
+        if (asset.kind !== 'upload') timeline.push({ type: 'document', asset, index })
+      }
     }
     timeline.push({ type: 'message', message, index })
+    if (message.role === 'user') {
+      for (const asset of documentsByMessage.get(message.id) || []) {
+        if (asset.kind === 'upload') timeline.push({ type: 'document', asset, index })
+      }
+    }
   }
 
   for (const [index, execution] of unassignedExecutions.entries()) {
@@ -246,6 +317,9 @@ function buildChatTimeline(messages: Message[], executions: PythonExecution[], b
   }
   for (const [index, action] of unassignedBrowserActions.entries()) {
     timeline.push({ type: 'browser', action, index: orderedMessages.length + index })
+  }
+  for (const [index, asset] of unassignedDocuments.entries()) {
+    timeline.push({ type: 'document', asset, index: orderedMessages.length + index })
   }
   return timeline
 }
@@ -549,6 +623,7 @@ function App() {
   const [messages, setMessages] = useState<Message[]>([])
   const [input, setInput] = useState('')
   const [pendingImages, setPendingImages] = useState<PendingImage[]>([])
+  const [pendingDocuments, setPendingDocuments] = useState<PendingDocument[]>([])
   const [attachmentMenuOpen, setAttachmentMenuOpen] = useState(false)
   const [attachmentError, setAttachmentError] = useState('')
   const [streaming, setStreaming] = useState(false)
@@ -556,10 +631,13 @@ function App() {
   const [pythonPanelOpen, setPythonPanelOpen] = useState(false)
   const [pythonExecutions, setPythonExecutions] = useState<PythonExecution[]>([])
   const [browserActions, setBrowserActions] = useState<BrowserAction[]>([])
+  const [documentAssets, setDocumentAssets] = useState<DocumentArtifact[]>([])
+  const [documentActivity, setDocumentActivity] = useState('')
   const [pythonConnected, setPythonConnected] = useState(false)
   const [pythonError, setPythonError] = useState('')
   const [pythonNotice, setPythonNotice] = useState('')
   const [pythonFileBusy, setPythonFileBusy] = useState(false)
+  const [documentFileBusy, setDocumentFileBusy] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [search, setSearch] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -582,6 +660,7 @@ function App() {
   const attachmentPickerRef = useRef<HTMLDivElement>(null)
   const imageInputRef = useRef<HTMLInputElement>(null)
   const textInputRef = useRef<HTMLInputElement>(null)
+  const documentInputRef = useRef<HTMLInputElement>(null)
   const pythonFileInputRef = useRef<HTMLInputElement>(null)
   const pythonSocketRef = useRef<WebSocket | null>(null)
   const shouldAutoScrollRef = useRef(true)
@@ -629,6 +708,10 @@ function App() {
       .then(response => response.ok ? response.json() : [])
       .then((items: PythonExecution[]) => { if (!cancelled) setPythonExecutions(items.filter(item => item.source === 'assistant')) })
       .catch(() => { if (!cancelled) setPythonError('Could not load Python execution history.') })
+    api(`/conversations/${activeId}/documents`, token)
+      .then(response => response.ok ? response.json() : [])
+      .then((items: DocumentArtifact[]) => { if (!cancelled) setDocumentAssets(items) })
+      .catch(() => { if (!cancelled) setAttachmentError('Could not load conversation documents.') })
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
     const socket = new WebSocket(`${protocol}//${window.location.host}/api/conversations/${activeId}/python/ws`)
     pythonSocketRef.current = socket
@@ -736,7 +819,7 @@ function App() {
   useEffect(() => {
     if (!shouldAutoScrollRef.current) return
     bottomRef.current?.scrollIntoView({ behavior: streaming ? 'auto' : 'smooth', block: 'end' })
-  }, [messages, pythonExecutions, browserActions, streaming])
+  }, [messages, pythonExecutions, browserActions, documentAssets, streaming])
 
   function handleAuth(newToken: string, newUser: User) {
     sessionStorage.setItem('vesper-token', newToken); sessionStorage.setItem('vesper-user', JSON.stringify(newUser))
@@ -754,6 +837,8 @@ function App() {
     setModelMenuOpen(false)
     setPythonExecutions([])
     setBrowserActions([])
+    setDocumentAssets([])
+    setDocumentActivity('')
     setPythonError('')
     setPythonNotice('')
     setPythonConnected(false)
@@ -810,6 +895,18 @@ function App() {
       setPythonFileBusy(false)
     }
   }
+  async function uploadDocuments(conversationId: number, files: File[]): Promise<DocumentArtifact[]> {
+    const form = new FormData()
+    files.forEach(file => form.append('files', file))
+    const response = await fetch(`${API}/conversations/${conversationId}/documents`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: form,
+    })
+    const result = await response.json().catch(() => ({}))
+    if (!response.ok) throw new Error(result.detail || 'Could not upload these documents.')
+    return result as DocumentArtifact[]
+  }
   async function togglePythonPanel() {
     if (!activeId) await newChat()
     setPythonPanelOpen(open => !open)
@@ -826,6 +923,8 @@ function App() {
     shouldAutoScrollRef.current = true
     setPythonExecutions([])
     setBrowserActions([])
+    setDocumentAssets([])
+    setDocumentActivity('')
     setPythonError('')
     setPythonNotice('')
     setPythonConnected(false)
@@ -846,6 +945,8 @@ function App() {
       setMessages([])
       setPythonExecutions([])
       setBrowserActions([])
+      setDocumentAssets([])
+      setDocumentActivity('')
       setPythonConnected(false)
     }
   }
@@ -909,6 +1010,41 @@ function App() {
     }
   }
 
+  function handleDocumentSelection(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.currentTarget.files || [])
+    event.currentTarget.value = ''
+    setAttachmentError('')
+    let totalBytes = pendingDocuments.reduce((total, item) => total + item.file.size, 0)
+    const accepted: PendingDocument[] = []
+    let error = ''
+    for (const file of files) {
+      const extension = file.name.slice(file.name.lastIndexOf('.')).toLowerCase()
+      if (file.name.length > 255 || !SUPPORTED_DOCUMENT_EXTENSIONS.has(extension)) {
+        error = `${file.name} is not a supported DOCX, XLSX, PPTX, or PDF file.`
+        continue
+      }
+      if (!file.size || file.size > MAX_DOCUMENT_SIZE_BYTES) {
+        error = `${file.name} must be smaller than 20 MB.`
+        continue
+      }
+      if (pendingDocuments.length + accepted.length >= MAX_DOCUMENT_COUNT) {
+        error = `Attach up to ${MAX_DOCUMENT_COUNT} documents per message.`
+        continue
+      }
+      if (totalBytes + file.size > MAX_TOTAL_DOCUMENT_SIZE_BYTES) {
+        error = 'Combined documents must be smaller than 40 MB.'
+        continue
+      }
+      totalBytes += file.size
+      accepted.push({ id: crypto.randomUUID(), file })
+    }
+    if (accepted.length) {
+      setPendingDocuments(current => [...current, ...accepted])
+      setAttachmentMenuOpen(false)
+    }
+    if (error) setAttachmentError(error)
+  }
+
   function removePendingImage(id: string) {
     const image = pendingImages.find(item => item.id === id)
     if (image) URL.revokeObjectURL(image.previewUrl)
@@ -916,11 +1052,37 @@ function App() {
     setAttachmentError('')
   }
 
+  function removePendingDocument(id: string) {
+    setPendingDocuments(current => current.filter(item => item.id !== id))
+    setAttachmentError('')
+  }
+
+  async function downloadDocument(asset: DocumentArtifact) {
+    try {
+      const response = await api(
+        `/conversations/${asset.conversation_id}/documents/${asset.id}/download`,
+        token,
+        { headers: {} },
+      )
+      if (!response.ok) throw new Error('Could not download this document.')
+      const blobUrl = URL.createObjectURL(await response.blob())
+      const link = document.createElement('a')
+      link.href = blobUrl
+      link.download = asset.filename
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
+      setAttachmentError('')
+    } catch (error) {
+      setAttachmentError(error instanceof Error ? error.message : 'Could not download this document.')
+    }
+  }
+
   async function send(text = input) {
     const content = text.trim()
     const images = pendingImages
+    const documents = pendingDocuments
     const useBrowser = browserMode
-    if ((!content && !images.length) || sendingRef.current) return
+    if ((!content && !images.length && !documents.length) || sendingRef.current) return
     const selectedModelId = conversations.find(conversation => conversation.id === activeId)?.model || settings.preferred_model
     const selectedModel = modelCatalog.models.find(model => model.id === selectedModelId)
     if (selectedModel?.tier === 'premium' && !modelCatalog.premium_enabled) {
@@ -949,11 +1111,30 @@ function App() {
         id = conversation.id
         setPythonExecutions([])
         setBrowserActions([])
+        setDocumentAssets([])
+        setDocumentActivity('')
         setPythonError('')
         setPythonNotice('')
         setPythonConnected(false)
         setActiveId(id)
         setConversations(current => [conversation, ...current])
+      }
+
+      let uploadedDocuments: DocumentArtifact[] = []
+      if (documents.length) {
+        setDocumentFileBusy(true)
+        setDocumentActivity('Uploading documents…')
+        try {
+          uploadedDocuments = await uploadDocuments(id, documents.map(item => item.file))
+        } finally {
+          setDocumentFileBusy(false)
+          setDocumentActivity('')
+        }
+        setDocumentAssets(current => {
+          const byId = new Map(current.map(item => [item.id, item]))
+          uploadedDocuments.forEach(item => byId.set(item.id, item))
+          return [...byId.values()].sort((left, right) => Date.parse(left.created_at) - Date.parse(right.created_at))
+        })
       }
 
       const now = new Date().toISOString()
@@ -967,6 +1148,7 @@ function App() {
       setInput('')
       setBrowserMode(false)
       setPendingImages([])
+      setPendingDocuments([])
       images.forEach(image => URL.revokeObjectURL(image.previewUrl))
 
       const controller = new AbortController()
@@ -974,7 +1156,12 @@ function App() {
       const res = await fetch(`${API}/conversations/${id}/stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ content, attachments, browser_mode: useBrowser }),
+        body: JSON.stringify({
+          content,
+          attachments,
+          document_ids: uploadedDocuments.map(item => item.id),
+          browser_mode: useBrowser,
+        }),
         signal: controller.signal,
       })
       if (!res.ok || !res.body) throw new Error(await res.text() || 'Unable to reach Vesper')
@@ -1001,6 +1188,19 @@ function App() {
             setBrowserActions(current => current.some(item => item.id === action.id)
               ? current.map(item => item.id === action.id ? action : item)
               : [...current, action])
+          } else if (event === 'document_status') {
+            const update = JSON.parse(data) as { action: string; status: string }
+            setDocumentActivity(
+              update.status === 'processing'
+                ? update.action === 'convert' ? 'Converting document…' : 'Creating document…'
+                : 'Document operation failed; Vesper is checking the error.',
+            )
+          } else if (event === 'document_output') {
+            const asset = JSON.parse(data) as DocumentArtifact
+            setDocumentAssets(current => current.some(item => item.id === asset.id)
+              ? current.map(item => item.id === asset.id ? asset : item)
+              : [...current, asset].sort((left, right) => Date.parse(left.created_at) - Date.parse(right.created_at)))
+            setDocumentActivity('')
           } else if (event === 'done') completed = true
           else if (event === 'error') throw new Error(data)
         }
@@ -1016,9 +1216,12 @@ function App() {
         setMessages(v => v.map(m => m.id === assistantId ? { ...m, status: failureMessage ? 'error' : completed ? 'complete' : 'interrupted' } : m))
         if (id !== null) {
           api(`/conversations/${id}/messages`, token).then(r => r.ok ? r.json() : null).then(v => v && setMessages(v))
+          api(`/conversations/${id}/documents`, token).then(r => r.ok ? r.json() : null).then(v => v && setDocumentAssets(v))
           api('/conversations', token).then(r => r.ok ? r.json() : []).then(setConversations)
         }
       }
+      setDocumentActivity('')
+      setDocumentFileBusy(false)
       setStreaming(false)
       abortRef.current = null
       sendingRef.current = false
@@ -1034,6 +1237,7 @@ function App() {
   async function deleteMessage(message: Message) {
     await api(`/messages/${message.id}`, token, { method: 'DELETE' })
     setMessages(v => v.filter(m => m.id !== message.id))
+    setDocumentAssets(current => current.filter(asset => asset.message_id !== message.id))
   }
   async function saveSettings() {
     try {
@@ -1121,10 +1325,13 @@ function App() {
   function logout() {
     pendingImages.forEach(image => URL.revokeObjectURL(image.previewUrl))
     setPendingImages([])
+    setPendingDocuments([])
     setAttachmentError('')
     setActiveId(null)
     setPythonExecutions([])
     setBrowserActions([])
+    setDocumentAssets([])
+    setDocumentActivity('')
     setPythonConnected(false)
     sessionStorage.removeItem('vesper-token')
     sessionStorage.removeItem('vesper-user')
@@ -1133,7 +1340,7 @@ function App() {
   }
 
   if (!token || !user) return <AuthScreen onAuth={handleAuth} />
-  const timeline = buildChatTimeline(messages, pythonExecutions, browserActions)
+  const timeline = buildChatTimeline(messages, pythonExecutions, browserActions, documentAssets)
   const groups = groupConversations(conversations)
   const active = conversations.find(c => c.id === activeId)
   const isConversationOwner = active?.user_id === user.id
@@ -1169,7 +1376,9 @@ function App() {
                 ? <MessageView key={`${entry.message.role}-${entry.message.id}`} message={entry.message} canManage={isConversationOwner} onCopy={() => navigator.clipboard.writeText(entry.message.content)} onEdit={() => editMessage(entry.message)} onDelete={() => deleteMessage(entry.message)} />
                 : entry.type === 'execution'
                   ? <div className="python-execution-list" key={`python-${entry.execution.id}`}><PythonExecutionCell execution={entry.execution} /></div>
-                  : <div className="python-execution-list" key={`browser-${entry.action.id}`}><BrowserActionCell action={entry.action} /></div>)}
+                  : entry.type === 'browser'
+                    ? <div className="python-execution-list" key={`browser-${entry.action.id}`}><BrowserActionCell action={entry.action} /></div>
+                    : <div className="python-execution-list" key={`document-${entry.asset.id}`}><DocumentArtifactCell asset={entry.asset} onDownload={downloadDocument} /></div>)}
               <div ref={bottomRef} />
             </div>}
         </section>
@@ -1205,6 +1414,19 @@ function App() {
               ))}
             </div>
           )}
+          {!!pendingDocuments.length && (
+            <div className="pending-documents" aria-label={`${pendingDocuments.length} attached documents`}>
+              {pendingDocuments.map(item => (
+                <div className="pending-document" key={item.id}>
+                  <FileText size={17} />
+                  <span title={item.file.name}>{item.file.name}</span>
+                  <small>{Math.max(1, Math.round(item.file.size / 1024))} KB</small>
+                  <button type="button" aria-label={`Remove ${item.file.name}`} disabled={streaming} onClick={() => removePendingDocument(item.id)}><X size={14} /></button>
+                </div>
+              ))}
+            </div>
+          )}
+          {documentActivity && <p className="document-activity" role="status">{documentActivity}</p>}
           {attachmentError && <p className="attachment-error" role="alert">{attachmentError}</p>}
           <div className="composer">
           <textarea aria-label="Message Vesper" value={input} placeholder={browserMode ? 'Ask Vesper to browse a website…' : 'Message Vesper'} rows={1} onChange={e => { setInput(e.target.value); e.target.style.height='auto'; e.target.style.height=`${Math.min(e.target.scrollHeight,180)}px` }} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() } }} />
@@ -1268,7 +1490,9 @@ function App() {
                       <FileText size={17} /><span><b>Text or code</b><small>Attach as message text</small></span>
                     </button>
                     <div className="attachment-menu-divider" />
-                    <button type="button" disabled><FileText size={17} /><span><b>PDFs & documents</b><small>Coming soon</small></span></button>
+                    <button type="button" disabled={!canManageActiveConversation || streaming || documentFileBusy} onClick={() => documentInputRef.current?.click()}>
+                      <FileText size={17} /><span><b>PDFs & documents</b><small>{canManageActiveConversation ? 'DOCX, XLSX, PPTX, PDF · up to 20 MB each' : 'Only the conversation owner can upload'}</small></span>
+                    </button>
                     <button type="button" disabled><Mic size={17} /><span><b>Audio</b><small>Coming soon</small></span></button>
                     <button type="button" disabled><Video size={17} /><span><b>Video</b><small>Coming soon</small></span></button>
                   </div>
@@ -1278,8 +1502,9 @@ function App() {
               <button type="button" className={`attach-button browser-toggle ${browserMode ? 'active' : ''}`} onClick={() => setBrowserMode(mode => !mode)} title="Use the browser for the next message" aria-label="Use browser for the next message" aria-pressed={browserMode} disabled={streaming}><Globe2 size={16} /><span className="browser-toggle-label">Browser</span></button>
               <input ref={imageInputRef} className="file-input-hidden" type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple onChange={handleImageSelection} />
               <input ref={textInputRef} className="file-input-hidden" type="file" accept=".txt,.md,.py,.js,.ts,.tsx,.json,.csv" onChange={handleTextSelection} />
+              <input ref={documentInputRef} className="file-input-hidden" type="file" accept=".docx,.xlsx,.pptx,.pdf" multiple onChange={handleDocumentSelection} />
             </div>
-            {streaming ? <button className="send-button stop" onClick={() => abortRef.current?.abort()} title="Stop generation"><Square size={15} fill="currentColor" /></button> : <button className="send-button" onClick={() => send()} disabled={!input.trim() && !pendingImages.length} title="Send message"><Send size={16} /></button>}
+            {streaming ? <button className="send-button stop" onClick={() => abortRef.current?.abort()} title="Stop generation"><Square size={15} fill="currentColor" /></button> : <button className="send-button" onClick={() => send()} disabled={!input.trim() && !pendingImages.length && !pendingDocuments.length} title="Send message"><Send size={16} /></button>}
           </div>
           </div>
         </div>

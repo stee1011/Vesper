@@ -8,6 +8,7 @@ from .api.routes import router
 from .api.python_routes import router as python_router
 from .api.developer_routes import router as developer_router
 from .api.browser_routes import router as browser_router
+from .api.documents_routes import router as documents_router
 from .core.browser_runtime import browser_manager
 from .core.python_runtime import python_kernel_manager
 
@@ -23,6 +24,7 @@ app.include_router(router, prefix="/api")
 app.include_router(python_router, prefix="/api")
 app.include_router(developer_router, prefix="/api")
 app.include_router(browser_router, prefix="/api")
+app.include_router(documents_router, prefix="/api")
 logger = logging.getLogger(__name__)
 
 

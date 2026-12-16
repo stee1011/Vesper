@@ -55,6 +55,9 @@ class Settings(BaseSettings):
     browser_worker_token: str = ""
     browser_session_idle_minutes: int = 60
     browser_max_sessions: int = 4
+    document_worker_url: str = "http://document-worker:8766"
+    document_worker_token: str = "local-development-document-worker"
+    document_storage_dir: str = "./data/documents"
     share_conversations_across_users: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")

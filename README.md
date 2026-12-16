@@ -11,7 +11,7 @@ Vesper is a full-stack AI chat workstation built with React, TypeScript, FastAPI
 
 ## Run the full application with Docker Compose
 
-Docker Compose is the recommended way to run Vesper. It builds the FastAPI backend, production React/Nginx frontend, isolated Python kernel image, and Playwright browser worker.
+Docker Compose is the recommended way to run Vesper. It builds the FastAPI backend, production React/Nginx frontend, isolated Python kernel image, Playwright browser worker, and LibreOffice document worker.
 
 ### Install Docker for your platform
 
@@ -65,6 +65,22 @@ docker compose down
 
 Vesper's model settings default to **16,384 maximum tokens** and **medium reasoning effort**. The earlier 4,096-token settings limit rejected attempts to save a 16,384-token budget with HTTP 422, leaving the old smaller budget in place. Since reasoning consumes part of the output budget, short budgets could end with `finish_reason=length`. Live tests of the configured NVIDIA endpoint succeeded with 16,384 tokens and medium effort; the specific historical generic provider failure could not be reproduced. Provider HTTP statuses and request IDs are now logged to help diagnose future failures.
 
+## Professional document generation and conversion
+
+Use the paperclip menu in chat to attach DOCX, XLSX, PPTX, or PDF files, then ask Vesper to convert them. Office files can be exported to PDF; PDF-to-DOCX is best-effort and may lose layout and formatting. Vesper can also generate professionally formatted DOCX, XLSX, PPTX, and PDF files from the conversation, with downloadable artifacts shown in expandable chat cards.
+
+Uploads are limited to 20 MB per file, four files and 40 MB per message, and 100 MB per conversation. Macro-enabled Office files are rejected. Deleting a conversation removes its stored documents. Generated spreadsheet rows are written as values, not formulas.
+
+LibreOffice and the document generators run in a separate non-root container with a read-only filesystem, a bounded temporary filesystem, CPU/memory/process limits, and no outbound network access. The worker is reachable only from the backend on a private internal Docker network; it has no published host port. Document parsing still has inherent risk; keep the service on a trusted machine. For Compose deployments, set a unique `DOCUMENT_WORKER_TOKEN` in the shell or repository-root `.env` if you replace the local-development default.
+
+To rebuild the document path after changing its Dockerfile or worker code:
+
+```bash
+docker compose up --build -d document-worker backend frontend
+```
+
+When running FastAPI directly in the same WSL distribution as Docker, start the worker with `docker compose up --build -d document-worker`, then set `DOCUMENT_WORKER_URL` in `backend/.env` to the worker's private container IP on port `8766`. Find that IP with `docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(docker compose ps -q document-worker)"`. The IP can change when the worker is recreated, so Docker Compose for both backend and worker is recommended.
+
 ## Run locally (Windows PowerShell)
 
 Open a PowerShell terminal at the repository root.
@@ -88,6 +104,8 @@ After signing in with the address configured in `DEVELOPER_EMAIL`, open **Develo
 The Python execution feature uses the locally built `vesper-python-kernel:latest` image, which includes IPython, nbformat, NumPy, pandas, SciPy, scikit-learn, seaborn, statsmodels, Matplotlib, and Plotly for rich notebook outputs. It runs one persistent Jupyter kernel container per conversation with no network access, a read-only container filesystem, dropped Linux capabilities, and memory, CPU, process-count, scratch-space, output-size, and execution-time limits. Uploaded files live in a per-conversation Docker volume mounted read-only in the kernel; scratch files are limited to a 128 MB temporary filesystem. Build the image whenever its Dockerfile changes. If Docker is unavailable, Python execution returns an explicit error and never falls back to running code in the FastAPI process.
 
 Browser automation uses the Compose `browser-worker` service. When running FastAPI directly on the host for development, start it with `docker compose up --build -d browser-worker` and set `BROWSER_WORKER_URL=http://127.0.0.1:8765` in `backend/.env`; the worker token must match the value shared with the container. Browser sessions are isolated by conversation, limited by `BROWSER_MAX_SESSIONS`, and expire after `BROWSER_SESSION_IDLE_MINUTES`. The browser does not reuse your desktop browser profile or its logins.
+
+Document generation and conversion use the Compose `document-worker` service. In a host-run FastAPI setup, point `DOCUMENT_WORKER_URL` at the worker container IP as described above; uploaded and generated files are persisted under `DOCUMENT_STORAGE_DIR`.
 
 Kernel containers and upload volumes persist across backend restarts without sharing host application files with Python. CSV and Excel uploads are limited to 20 MB per file and 100 MB per conversation. The default maximum is 8 concurrent kernels, configurable with `PYTHON_MAX_SESSIONS`. Sessions are removed when a conversation is deleted, when explicitly deleted in the Python panel, or after the configured idle timeout.
 
@@ -133,5 +151,7 @@ npm run lint
 The NVIDIA API key belongs only in `backend/.env`. Never add it to Vite variables or frontend code. Do not commit `backend/.env` or share its contents.
 
 Python code runs only in the isolated kernel containers; the API process never evaluates submitted code. The backend requires a trusted Docker Engine because it creates and manages those containers. Do not expose the Docker daemon to untrusted users.
+
+Office and PDF parsing runs only in the isolated document worker; the FastAPI process never opens uploaded document contents. The document worker has no outbound network access and is not published beyond the local host.
 
 stee1011

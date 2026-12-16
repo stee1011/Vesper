@@ -199,12 +199,15 @@ class ImageAttachmentCreate(BaseModel):
 class MessageCreate(BaseModel):
     content: str = Field(default="", max_length=20000)
     attachments: list[ImageAttachmentCreate] = Field(default_factory=list, max_length=4)
+    document_ids: list[str] = Field(default_factory=list, max_length=4)
     browser_mode: bool = False
 
     @model_validator(mode="after")
     def validate_content_or_attachment(self) -> "MessageCreate":
-        if not self.content.strip() and not self.attachments:
-            raise ValueError("Message text or at least one image is required")
+        if not self.content.strip() and not self.attachments and not self.document_ids:
+            raise ValueError("Message text or at least one attachment is required")
+        if len(set(self.document_ids)) != len(self.document_ids):
+            raise ValueError("A document can only be attached once per message")
         total_size = sum(
             len(base64.b64decode(item.data_url.split(",", 1)[1], validate=True))
             for item in self.attachments

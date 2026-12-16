@@ -36,6 +36,9 @@ class Conversation(Base):
     browser_actions: Mapped[list["BrowserAction"]] = relationship(
         back_populates="conversation", cascade="all, delete-orphan"
     )
+    documents: Mapped[list["DocumentAsset"]] = relationship(
+        back_populates="conversation", cascade="all, delete-orphan"
+    )
 
 
 class Message(Base):
@@ -54,6 +57,9 @@ class Message(Base):
         order_by="MessageAttachment.id",
     )
     browser_actions: Mapped[list["BrowserAction"]] = relationship(
+        back_populates="message", cascade="all, delete-orphan"
+    )
+    documents: Mapped[list["DocumentAsset"]] = relationship(
         back_populates="message", cascade="all, delete-orphan"
     )
 
@@ -97,6 +103,25 @@ class BrowserAction(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
     conversation: Mapped["Conversation"] = relationship(back_populates="browser_actions")
     message: Mapped["Message"] = relationship(back_populates="browser_actions")
+
+
+class DocumentAsset(Base):
+    __tablename__ = "document_assets"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    conversation_id: Mapped[int] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"), index=True
+    )
+    message_id: Mapped[int | None] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    filename: Mapped[str] = mapped_column(String(255))
+    media_type: Mapped[str] = mapped_column(String(120))
+    size: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(20))
+    storage_path: Mapped[str] = mapped_column(String(500), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    conversation: Mapped["Conversation"] = relationship(back_populates="documents")
+    message: Mapped["Message | None"] = relationship(back_populates="documents")
 
 
 class UserSettings(Base):
