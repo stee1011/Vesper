@@ -199,6 +199,7 @@ class ImageAttachmentCreate(BaseModel):
 class MessageCreate(BaseModel):
     content: str = Field(default="", max_length=20000)
     attachments: list[ImageAttachmentCreate] = Field(default_factory=list, max_length=4)
+    browser_mode: bool = False
 
     @model_validator(mode="after")
     def validate_content_or_attachment(self) -> "MessageCreate":

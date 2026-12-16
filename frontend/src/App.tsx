@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
-import { Check, ChevronDown, ChevronLeft, Code2, Copy, Crown, Download, Edit3, FileText, Image as ImageIcon, LockKeyhole, LogOut, Menu, MessageSquare, Mic, MoreHorizontal, Paperclip, Plus, RotateCcw, Search, Send, Settings, ShieldCheck, Sparkles, Square, ThumbsDown, ThumbsUp, Trash2, Upload, UserRound, Video, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronLeft, Code2, Copy, Crown, Download, Edit3, ExternalLink, FileText, Globe2, Image as ImageIcon, LockKeyhole, LogOut, Menu, MessageSquare, Mic, MoreHorizontal, Paperclip, Plus, RotateCcw, Search, Send, Settings, ShieldCheck, Sparkles, Square, ThumbsDown, ThumbsUp, Trash2, Upload, UserRound, Video, X } from 'lucide-react'
 import hljs from 'highlight.js/lib/core'
 import bash from 'highlight.js/lib/languages/bash'
 import css from 'highlight.js/lib/languages/css'
@@ -28,9 +28,11 @@ type PendingImage = { id: string; file: File; previewUrl: string }
 type Message = { id: number; role: 'user' | 'assistant'; content: string; reasoning_content: string; status: string; created_at: string; attachments?: ImageAttachment[] }
 type PythonOutput = { output_type: string; name?: string; text?: string; data?: Record<string, unknown>; ename?: string; evalue?: string; traceback?: string[] }
 type PythonExecution = { id: string; code: string; source: string; status: string; outputs: PythonOutput[]; error: string; created_at: string }
+type BrowserAction = { id: string; message_id: number; action: string; status: string; url: string; title: string; text: string; error: string; screenshot: string; pdf: string; created_at: string }
 type ChatTimelineEntry =
   | { type: 'message'; message: Message; index: number }
   | { type: 'execution'; execution: PythonExecution; index: number }
+  | { type: 'browser'; action: BrowserAction; index: number }
 type User = { id: number; username: string; email: string; is_developer: boolean }
 type ModelOption = { id: string; name: string; tier: 'standard' | 'premium'; description: string; supports_images: boolean }
 type ModelCatalog = { premium_enabled: boolean; premium_configured: boolean; models: ModelOption[] }
@@ -161,7 +163,29 @@ function PythonExecutionCell({ execution }: { execution: PythonExecution }) {
   )
 }
 
-function buildChatTimeline(messages: Message[], executions: PythonExecution[]): ChatTimelineEntry[] {
+function BrowserActionCell({ action }: { action: BrowserAction }) {
+  const labels: Record<string, string> = {
+    navigate: 'Opened website',
+    click: 'Clicked website control',
+    fill: 'Filled website field',
+    screenshot: 'Website screenshot',
+    pdf: 'Website PDF',
+    close: 'Closed browser session',
+  }
+  return (
+    <details className={`browser-action-card ${action.status}`} open>
+      <summary><Globe2 size={14} /><span>{labels[action.action] || 'Browser action'}</span><small>{action.status === 'complete' ? 'Complete' : 'Error'}</small></summary>
+      {action.title && <strong className="browser-action-title">{action.title}</strong>}
+      {action.url && <a className="browser-action-link" href={action.url} target="_blank" rel="noreferrer"><ExternalLink size={13} />{action.url}</a>}
+      {action.text && <pre className="browser-action-text">{action.text}</pre>}
+      {action.error && <p className="browser-action-error">{action.error}</p>}
+      {action.screenshot && <img className="browser-action-screenshot" src={`data:image/png;base64,${action.screenshot}`} alt={`Screenshot of ${action.title || action.url}`} />}
+      {action.pdf && <a className="browser-action-download" href={`data:application/pdf;base64,${action.pdf}`} download="vesper-page.pdf"><Download size={14} />Download PDF</a>}
+    </details>
+  )
+}
+
+function buildChatTimeline(messages: Message[], executions: PythonExecution[], browserActions: BrowserAction[]): ChatTimelineEntry[] {
   const timestamp = (value: string) => Date.parse(/[zZ]|[+-]\d{2}:?\d{2}$/.test(value) ? value : `${value}Z`)
   const orderedMessages = messages
     .map((message, index) => ({ message, index }))
@@ -169,6 +193,8 @@ function buildChatTimeline(messages: Message[], executions: PythonExecution[]): 
   const orderedExecutions = [...executions].sort((left, right) => timestamp(left.created_at) - timestamp(right.created_at))
   const executionsByAssistant = new Map<number, PythonExecution[]>()
   const unassignedExecutions: PythonExecution[] = []
+  const browserActionsByAssistant = new Map<number, BrowserAction[]>()
+  const unassignedBrowserActions: BrowserAction[] = []
 
   for (const execution of orderedExecutions) {
     const executionTime = timestamp(execution.created_at)
@@ -186,11 +212,30 @@ function buildChatTimeline(messages: Message[], executions: PythonExecution[]): 
     executionsByAssistant.set(assistantMessage.id, assistantExecutions)
   }
 
+  for (const action of browserActions) {
+    let assistantMessage = orderedMessages.find(entry => entry.message.id === action.message_id)?.message
+    if (!assistantMessage) {
+      const precedingAssistants = orderedMessages.filter(entry =>
+        entry.message.role === 'assistant' && timestamp(entry.message.created_at) <= timestamp(action.created_at))
+      assistantMessage = precedingAssistants[precedingAssistants.length - 1]?.message
+    }
+    if (!assistantMessage) {
+      unassignedBrowserActions.push(action)
+      continue
+    }
+    const assistantActions = browserActionsByAssistant.get(assistantMessage.id) || []
+    assistantActions.push(action)
+    browserActionsByAssistant.set(assistantMessage.id, assistantActions)
+  }
+
   const timeline: ChatTimelineEntry[] = []
   for (const { message, index } of orderedMessages) {
     if (message.role === 'assistant') {
       for (const execution of executionsByAssistant.get(message.id) || []) {
         timeline.push({ type: 'execution', execution, index })
+      }
+      for (const action of browserActionsByAssistant.get(message.id) || []) {
+        timeline.push({ type: 'browser', action, index })
       }
     }
     timeline.push({ type: 'message', message, index })
@@ -198,6 +243,9 @@ function buildChatTimeline(messages: Message[], executions: PythonExecution[]): 
 
   for (const [index, execution] of unassignedExecutions.entries()) {
     timeline.push({ type: 'execution', execution, index: orderedMessages.length + index })
+  }
+  for (const [index, action] of unassignedBrowserActions.entries()) {
+    timeline.push({ type: 'browser', action, index: orderedMessages.length + index })
   }
   return timeline
 }
@@ -504,8 +552,10 @@ function App() {
   const [attachmentMenuOpen, setAttachmentMenuOpen] = useState(false)
   const [attachmentError, setAttachmentError] = useState('')
   const [streaming, setStreaming] = useState(false)
+  const [browserMode, setBrowserMode] = useState(false)
   const [pythonPanelOpen, setPythonPanelOpen] = useState(false)
   const [pythonExecutions, setPythonExecutions] = useState<PythonExecution[]>([])
+  const [browserActions, setBrowserActions] = useState<BrowserAction[]>([])
   const [pythonConnected, setPythonConnected] = useState(false)
   const [pythonError, setPythonError] = useState('')
   const [pythonNotice, setPythonNotice] = useState('')
@@ -550,7 +600,11 @@ function App() {
   useEffect(() => {
     if (!token) return
     api('/conversations', token).then(r => r.ok ? r.json() : []).then(setConversations)
-    api('/settings', token).then(r => r.ok ? r.json() : null).then(v => v && setSettings(v))
+    api('/settings', token).then(r => r.ok ? r.json() : null).then(v => {
+      if (!v) return
+      setSettings(v)
+      document.documentElement.dataset.theme = v.theme === 'dark' ? 'dark' : 'light'
+    })
     api('/auth/me', token).then(r => r.ok ? r.json() : null).then((profile: User | null) => {
       if (profile) {
         setUser(profile)
@@ -561,6 +615,16 @@ function App() {
   useEffect(() => {
     if (!token || !activeId) return
     let cancelled = false
+    api(`/conversations/${activeId}/browser/actions`, token)
+      .then(response => response.ok ? response.json() : [])
+      .then((items: BrowserAction[]) => {
+        if (!cancelled) setBrowserActions(current => {
+          const byId = new Map(current.map(item => [item.id, item]))
+          items.forEach(item => byId.set(item.id, item))
+          return [...byId.values()].sort((left, right) => Date.parse(left.created_at) - Date.parse(right.created_at))
+        })
+      })
+      .catch(() => undefined)
     api(`/conversations/${activeId}/python/executions`, token)
       .then(response => response.ok ? response.json() : [])
       .then((items: PythonExecution[]) => { if (!cancelled) setPythonExecutions(items.filter(item => item.source === 'assistant')) })
@@ -672,7 +736,7 @@ function App() {
   useEffect(() => {
     if (!shouldAutoScrollRef.current) return
     bottomRef.current?.scrollIntoView({ behavior: streaming ? 'auto' : 'smooth', block: 'end' })
-  }, [messages, pythonExecutions, streaming])
+  }, [messages, pythonExecutions, browserActions, streaming])
 
   function handleAuth(newToken: string, newUser: User) {
     sessionStorage.setItem('vesper-token', newToken); sessionStorage.setItem('vesper-user', JSON.stringify(newUser))
@@ -689,6 +753,7 @@ function App() {
     shouldAutoScrollRef.current = true
     setModelMenuOpen(false)
     setPythonExecutions([])
+    setBrowserActions([])
     setPythonError('')
     setPythonNotice('')
     setPythonConnected(false)
@@ -760,6 +825,7 @@ function App() {
     const conversation = await res.json()
     shouldAutoScrollRef.current = true
     setPythonExecutions([])
+    setBrowserActions([])
     setPythonError('')
     setPythonNotice('')
     setPythonConnected(false)
@@ -779,6 +845,7 @@ function App() {
       setActiveId(null)
       setMessages([])
       setPythonExecutions([])
+      setBrowserActions([])
       setPythonConnected(false)
     }
   }
@@ -852,6 +919,7 @@ function App() {
   async function send(text = input) {
     const content = text.trim()
     const images = pendingImages
+    const useBrowser = browserMode
     if ((!content && !images.length) || sendingRef.current) return
     const selectedModelId = conversations.find(conversation => conversation.id === activeId)?.model || settings.preferred_model
     const selectedModel = modelCatalog.models.find(model => model.id === selectedModelId)
@@ -880,6 +948,7 @@ function App() {
         const conversation: Conversation = await conversationResponse.json()
         id = conversation.id
         setPythonExecutions([])
+        setBrowserActions([])
         setPythonError('')
         setPythonNotice('')
         setPythonConnected(false)
@@ -896,6 +965,7 @@ function App() {
         assistant,
       ])
       setInput('')
+      setBrowserMode(false)
       setPendingImages([])
       images.forEach(image => URL.revokeObjectURL(image.previewUrl))
 
@@ -904,7 +974,7 @@ function App() {
       const res = await fetch(`${API}/conversations/${id}/stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ content, attachments }),
+        body: JSON.stringify({ content, attachments, browser_mode: useBrowser }),
         signal: controller.signal,
       })
       if (!res.ok || !res.body) throw new Error(await res.text() || 'Unable to reach Vesper')
@@ -926,6 +996,11 @@ function App() {
           } else if (event === 'reasoning') {
             const text = JSON.parse(data).text
             setMessages(v => v.map(m => m.id === assistant.id ? { ...m, reasoning_content: m.reasoning_content + text, status: 'streaming' } : m))
+          } else if (event === 'browser_action') {
+            const action = JSON.parse(data) as BrowserAction
+            setBrowserActions(current => current.some(item => item.id === action.id)
+              ? current.map(item => item.id === action.id ? action : item)
+              : [...current, action])
           } else if (event === 'done') completed = true
           else if (event === 'error') throw new Error(data)
         }
@@ -967,7 +1042,9 @@ function App() {
         setSettingsError(`Could not save settings (HTTP ${res.status}).`)
         return false
       }
-      setSettings(await res.json())
+      const savedSettings = await res.json()
+      setSettings(savedSettings)
+      document.documentElement.dataset.theme = savedSettings.theme === 'dark' ? 'dark' : 'light'
       setSettingsError('')
       return true
     } catch (error) {
@@ -1047,6 +1124,7 @@ function App() {
     setAttachmentError('')
     setActiveId(null)
     setPythonExecutions([])
+    setBrowserActions([])
     setPythonConnected(false)
     sessionStorage.removeItem('vesper-token')
     sessionStorage.removeItem('vesper-user')
@@ -1055,7 +1133,7 @@ function App() {
   }
 
   if (!token || !user) return <AuthScreen onAuth={handleAuth} />
-  const timeline = buildChatTimeline(messages, pythonExecutions)
+  const timeline = buildChatTimeline(messages, pythonExecutions, browserActions)
   const groups = groupConversations(conversations)
   const active = conversations.find(c => c.id === activeId)
   const isConversationOwner = active?.user_id === user.id
@@ -1089,7 +1167,9 @@ function App() {
             : <div className="message-list">
               {timeline.map(entry => entry.type === 'message'
                 ? <MessageView key={`${entry.message.role}-${entry.message.id}`} message={entry.message} canManage={isConversationOwner} onCopy={() => navigator.clipboard.writeText(entry.message.content)} onEdit={() => editMessage(entry.message)} onDelete={() => deleteMessage(entry.message)} />
-                : <div className="python-execution-list" key={`python-${entry.execution.id}`}><PythonExecutionCell execution={entry.execution} /></div>)}
+                : entry.type === 'execution'
+                  ? <div className="python-execution-list" key={`python-${entry.execution.id}`}><PythonExecutionCell execution={entry.execution} /></div>
+                  : <div className="python-execution-list" key={`browser-${entry.action.id}`}><BrowserActionCell action={entry.action} /></div>)}
               <div ref={bottomRef} />
             </div>}
         </section>
@@ -1127,7 +1207,7 @@ function App() {
           )}
           {attachmentError && <p className="attachment-error" role="alert">{attachmentError}</p>}
           <div className="composer">
-          <textarea aria-label="Message Vesper" value={input} placeholder="Message Vesper" rows={1} onChange={e => { setInput(e.target.value); e.target.style.height='auto'; e.target.style.height=`${Math.min(e.target.scrollHeight,180)}px` }} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() } }} />
+          <textarea aria-label="Message Vesper" value={input} placeholder={browserMode ? 'Ask Vesper to browse a website…' : 'Message Vesper'} rows={1} onChange={e => { setInput(e.target.value); e.target.style.height='auto'; e.target.style.height=`${Math.min(e.target.scrollHeight,180)}px` }} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() } }} />
           <div className="composer-tools">
             <div className="composer-tool-group">
               <div className="model-picker" ref={modelPickerRef}>
@@ -1195,6 +1275,7 @@ function App() {
                 )}
               </div>
               <button type="button" className={`attach-button python-toggle ${pythonPanelOpen ? 'active' : ''}`} onClick={() => void togglePythonPanel()} title="Python session controls" aria-label="Python session controls" aria-expanded={pythonPanelOpen}><Code2 size={17} /></button>
+              <button type="button" className={`attach-button browser-toggle ${browserMode ? 'active' : ''}`} onClick={() => setBrowserMode(mode => !mode)} title="Use the browser for the next message" aria-label="Use browser for the next message" aria-pressed={browserMode} disabled={streaming}><Globe2 size={16} /><span className="browser-toggle-label">Browser</span></button>
               <input ref={imageInputRef} className="file-input-hidden" type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple onChange={handleImageSelection} />
               <input ref={textInputRef} className="file-input-hidden" type="file" accept=".txt,.md,.py,.js,.ts,.tsx,.json,.csv" onChange={handleTextSelection} />
             </div>
@@ -1207,10 +1288,11 @@ function App() {
         <div className="modal-backdrop" onMouseDown={() => setSettingsOpen(false)}>
           <section className="settings-modal" onMouseDown={e => e.stopPropagation()}>
             <div className="modal-header">
-              <div><h2>Model settings</h2><p>Configure Vesper’s inference behavior.</p></div>
+              <div><h2>Settings</h2><p>Personalize appearance and inference behavior.</p></div>
               <button onClick={() => setSettingsOpen(false)}><X size={18} /></button>
             </div>
             <p className="model-settings-note">Choose your model from the message composer.</p>
+            <label>Appearance<select value={settings.theme} onChange={e => setSettings(v => ({ ...v, theme: e.target.value }))}><option value="light">Light</option><option value="dark">Dark</option></select></label>
             <label>Temperature <span>{settings.temperature}</span><input type="range" min="0" max="2" step="0.1" value={settings.temperature} onChange={e => setSettings(v => ({ ...v, temperature: Number(e.target.value) }))} /></label>
             <label>Top P <span>{settings.top_p}</span><input type="range" min="0" max="1" step="0.05" value={settings.top_p} onChange={e => setSettings(v => ({ ...v, top_p: Number(e.target.value) }))} /></label>
             <label>Maximum tokens<input type="number" min="1" max="16384" value={settings.max_tokens} onChange={e => setSettings(v => ({ ...v, max_tokens: Number(e.target.value) }))} /></label>

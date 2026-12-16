@@ -33,6 +33,9 @@ class Conversation(Base):
     python_executions: Mapped[list["PythonExecution"]] = relationship(
         back_populates="conversation", cascade="all, delete-orphan"
     )
+    browser_actions: Mapped[list["BrowserAction"]] = relationship(
+        back_populates="conversation", cascade="all, delete-orphan"
+    )
 
 
 class Message(Base):
@@ -49,6 +52,9 @@ class Message(Base):
         back_populates="message",
         cascade="all, delete-orphan",
         order_by="MessageAttachment.id",
+    )
+    browser_actions: Mapped[list["BrowserAction"]] = relationship(
+        back_populates="message", cascade="all, delete-orphan"
     )
 
 
@@ -73,6 +79,24 @@ class PythonExecution(Base):
     error: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     conversation: Mapped["Conversation"] = relationship(back_populates="python_executions")
+
+
+class BrowserAction(Base):
+    __tablename__ = "browser_actions"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    conversation_id: Mapped[int] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"), index=True)
+    message_id: Mapped[int] = mapped_column(ForeignKey("messages.id", ondelete="CASCADE"), index=True)
+    action: Mapped[str] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(20))
+    url: Mapped[str] = mapped_column(String(2048), default="")
+    title: Mapped[str] = mapped_column(String(500), default="")
+    text: Mapped[str] = mapped_column(Text, default="")
+    error: Mapped[str] = mapped_column(Text, default="")
+    screenshot: Mapped[str] = mapped_column(Text, default="")
+    pdf: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    conversation: Mapped["Conversation"] = relationship(back_populates="browser_actions")
+    message: Mapped["Message"] = relationship(back_populates="browser_actions")
 
 
 class UserSettings(Base):

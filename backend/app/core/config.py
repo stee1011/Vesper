@@ -51,6 +51,10 @@ class Settings(BaseSettings):
     python_kernel_backend_container: str = ""
     python_session_idle_minutes: int = 120
     python_max_sessions: int = 8
+    browser_worker_url: str = "http://browser-worker:8765"
+    browser_worker_token: str = ""
+    browser_session_idle_minutes: int = 60
+    browser_max_sessions: int = 4
     share_conversations_across_users: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")

@@ -11,7 +11,7 @@ Vesper is a full-stack AI chat workstation built with React, TypeScript, FastAPI
 
 ## Run the full application with Docker Compose
 
-Docker Compose is the recommended way to run Vesper. It builds the FastAPI backend, production React/Nginx frontend, and isolated Python kernel image.
+Docker Compose is the recommended way to run Vesper. It builds the FastAPI backend, production React/Nginx frontend, isolated Python kernel image, and Playwright browser worker.
 
 ### Install Docker for your platform
 
@@ -21,7 +21,7 @@ Docker Compose is the recommended way to run Vesper. It builds the FastAPI backe
 
 ### Configure and start
 
-Create `backend/.env` from the example without overwriting an existing file, then set `NVIDIA_API_KEY` or `NEMOTRON_API_KEY`, a strong `JWT_SECRET`, and `DEVELOPER_EMAIL`. Set a persistent `MODEL_KEY_ENCRYPTION_KEY` before registering provider keys; changing `JWT_SECRET` later otherwise makes keys encrypted with it unreadable. Keep `.env` private.
+Create `backend/.env` from the example without overwriting an existing file, then set `NVIDIA_API_KEY` or `NEMOTRON_API_KEY`, a strong `JWT_SECRET`, `DEVELOPER_EMAIL`, and a unique random `BROWSER_WORKER_TOKEN` (for example, generate one with `python -c "import secrets; print(secrets.token_urlsafe(48))"`). Set a persistent `MODEL_KEY_ENCRYPTION_KEY` before registering provider keys; changing `JWT_SECRET` later otherwise makes keys encrypted with it unreadable. Keep `.env` private.
 
 Linux or WSL 2 (Bash, from the repository root):
 
@@ -46,6 +46,12 @@ Open `http://localhost:5173`. Nginx serves the built React app and proxies API r
 With Docker Engine installed directly in WSL, the WSL distribution must remain running for its Docker daemon and containers to stay available. Closing the distro or running `wsl --shutdown` stops the local app; Docker Desktop with WSL integration is recommended if you want the engine to be managed independently of an interactive WSL session.
 
 The backend container uses the Docker Engine socket to create isolated Python kernel containers and their private, network-disabled bridges. This grants the backend control over the local Docker Engine, so only run this Compose setup on a trusted machine and do not expose the Docker socket or Vesper to untrusted users. Kernel containers remain isolated from the internet; the backend joins each kernel's private bridge only to communicate with that kernel.
+
+The Playwright browser worker runs in its own resource-limited container and keeps a separate browser context for each conversation. It can visit public HTTP(S) pages, click controls, fill fields, take screenshots, and generate PDFs. Requests resolving to private/local addresses are blocked, WebSockets and downloads are disabled, and screenshots/PDFs have size limits. DNS is resolved again by Chromium after validation, so DNS rebinding remains a possible SSRF risk; this is not a hard network boundary. Keep Vesper on a trusted machine and use an egress proxy/network policy before exposing browser automation to untrusted users. The worker is reachable by the backend on the Compose network and is also bound to `127.0.0.1:8765` for local development. Webpage content is untrusted: do not ask Vesper to enter passwords/payment details or perform irreversible actions unless you explicitly intend them. Website automation is not a security scanner and should only be used on sites you are authorized to interact with.
+
+To use it, sign in and click the **Browser** button beside the Python control in the composer before sending a website request. This explicitly routes the request through the isolated browser; you can also ask for a public website action directly in text. For example: “Open https://example.com, summarize the page, and take a screenshot.” Browser steps and screenshots appear in the chat, and PDF actions provide a download. For a form test, use a public demo endpoint and explicitly name the fields and whether to submit.
+
+Choose **Light** or **Dark** under **Settings → Appearance**; the preference is saved with the signed-in user's settings.
 
 Useful commands (Linux, WSL, or PowerShell):
 
@@ -79,7 +85,9 @@ In `backend/.env`, set `NVIDIA_API_KEY` and replace `JWT_SECRET` with a long, ra
 
 After signing in with the address configured in `DEVELOPER_EMAIL`, open **Developer** in the sidebar to register models system-wide. Add an OpenAI-compatible chat-completions URL, model ID, API key, access tier, and optional vision support. Registered keys are encrypted in the system database and never returned by its API; set a persistent `MODEL_KEY_ENCRYPTION_KEY` (generate one with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`). When unset, Vesper derives the encryption key from `JWT_SECRET`, so changing that secret will make saved provider keys unreadable. Registering the built-in Nemotron ID there lets you manage its key in the Developer page instead of `NEMOTRON_API_KEY`.
 
-The Python execution feature uses the locally built `vesper-python-kernel:latest` image, which includes NumPy, pandas, SciPy, scikit-learn, seaborn, statsmodels, Matplotlib, and Plotly. It runs one persistent Jupyter kernel container per conversation with no network access, a read-only container filesystem, dropped Linux capabilities, and memory, CPU, process-count, scratch-space, output-size, and execution-time limits. Uploaded files live in a per-conversation Docker volume mounted read-only in the kernel; scratch files are limited to a 128 MB temporary filesystem. Build the image whenever its Dockerfile changes. If Docker is unavailable, Python execution returns an explicit error and never falls back to running code in the FastAPI process.
+The Python execution feature uses the locally built `vesper-python-kernel:latest` image, which includes IPython, nbformat, NumPy, pandas, SciPy, scikit-learn, seaborn, statsmodels, Matplotlib, and Plotly for rich notebook outputs. It runs one persistent Jupyter kernel container per conversation with no network access, a read-only container filesystem, dropped Linux capabilities, and memory, CPU, process-count, scratch-space, output-size, and execution-time limits. Uploaded files live in a per-conversation Docker volume mounted read-only in the kernel; scratch files are limited to a 128 MB temporary filesystem. Build the image whenever its Dockerfile changes. If Docker is unavailable, Python execution returns an explicit error and never falls back to running code in the FastAPI process.
+
+Browser automation uses the Compose `browser-worker` service. When running FastAPI directly on the host for development, start it with `docker compose up --build -d browser-worker` and set `BROWSER_WORKER_URL=http://127.0.0.1:8765` in `backend/.env`; the worker token must match the value shared with the container. Browser sessions are isolated by conversation, limited by `BROWSER_MAX_SESSIONS`, and expire after `BROWSER_SESSION_IDLE_MINUTES`. The browser does not reuse your desktop browser profile or its logins.
 
 Kernel containers and upload volumes persist across backend restarts without sharing host application files with Python. CSV and Excel uploads are limited to 20 MB per file and 100 MB per conversation. The default maximum is 8 concurrent kernels, configurable with `PYTHON_MAX_SESSIONS`. Sessions are removed when a conversation is deleted, when explicitly deleted in the Python panel, or after the configured idle timeout.
 
