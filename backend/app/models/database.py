@@ -1,5 +1,5 @@
 from datetime import datetime
-from sqlalchemy import create_engine, ForeignKey, Index, String, Text, Float, Integer, DateTime
+from sqlalchemy import create_engine, ForeignKey, Index, String, Text, Float, Integer, DateTime, Boolean, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, Session
 from ..core.config import settings
 
@@ -30,6 +30,9 @@ class Conversation(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     user: Mapped["User"] = relationship(back_populates="conversations")
     messages: Mapped[list["Message"]] = relationship(back_populates="conversation", cascade="all, delete-orphan")
+    python_executions: Mapped[list["PythonExecution"]] = relationship(
+        back_populates="conversation", cascade="all, delete-orphan"
+    )
 
 
 class Message(Base):
@@ -59,6 +62,19 @@ class MessageAttachment(Base):
     message: Mapped["Message"] = relationship(back_populates="attachments")
 
 
+class PythonExecution(Base):
+    __tablename__ = "python_executions"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    conversation_id: Mapped[int] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"), index=True)
+    code: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20))
+    source: Mapped[str] = mapped_column(String(20), default="assistant", server_default="assistant")
+    outputs: Mapped[str] = mapped_column(Text, default="[]")
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    conversation: Mapped["Conversation"] = relationship(back_populates="python_executions")
+
+
 class UserSettings(Base):
     __tablename__ = "user_settings"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -66,8 +82,8 @@ class UserSettings(Base):
     preferred_model: Mapped[str] = mapped_column(String(200), default="thinkingmachines/inkling-2-mini")
     temperature: Mapped[float] = mapped_column(Float, default=1.0)
     top_p: Mapped[float] = mapped_column(Float, default=1.0)
-    max_tokens: Mapped[int] = mapped_column(Integer, default=1024)
-    reasoning_effort: Mapped[str] = mapped_column(String(20), default="high")
+    max_tokens: Mapped[int] = mapped_column(Integer, default=16384)
+    reasoning_effort: Mapped[str] = mapped_column(String(20), default="medium")
     theme: Mapped[str] = mapped_column(String(20), default="light")
     user: Mapped["User"] = relationship(back_populates="settings")
 
@@ -78,8 +94,28 @@ class PremiumEntitlement(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
+class SystemModel(Base):
+    __tablename__ = "system_models"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    model_id: Mapped[str] = mapped_column(String(200), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    description: Mapped[str] = mapped_column(String(300), default="")
+    api_url: Mapped[str] = mapped_column(String(1000))
+    encrypted_api_key: Mapped[str] = mapped_column(Text)
+    supports_images: Mapped[bool] = mapped_column(Boolean, default=False)
+    tier: Mapped[str] = mapped_column(String(20), default="premium")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
 engine = create_engine(settings.database_url, connect_args={"check_same_thread": False} if settings.database_url.startswith("sqlite") else {})
 Base.metadata.create_all(engine)
+with engine.begin() as connection:
+    columns = {column["name"] for column in inspect(connection).get_columns("python_executions")}
+    if "source" not in columns:
+        connection.execute(text(
+            "ALTER TABLE python_executions ADD COLUMN source VARCHAR(20) NOT NULL DEFAULT 'legacy'"
+        ))
 
 
 def get_db():

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
-import { Check, ChevronDown, ChevronLeft, Copy, Crown, Edit3, FileText, Image as ImageIcon, LockKeyhole, LogOut, Menu, MessageSquare, Mic, MoreHorizontal, Paperclip, Plus, Search, Send, Settings, Sparkles, Square, ThumbsDown, ThumbsUp, Trash2, UserRound, Video, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronLeft, Code2, Copy, Crown, Download, Edit3, FileText, Image as ImageIcon, LockKeyhole, LogOut, Menu, MessageSquare, Mic, MoreHorizontal, Paperclip, Plus, RotateCcw, Search, Send, Settings, ShieldCheck, Sparkles, Square, ThumbsDown, ThumbsUp, Trash2, Upload, UserRound, Video, X } from 'lucide-react'
 import hljs from 'highlight.js/lib/core'
 import bash from 'highlight.js/lib/languages/bash'
 import css from 'highlight.js/lib/languages/css'
@@ -17,15 +17,21 @@ import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
 import './App.css'
 import './refinements.css'
+import DeveloperModels from './DeveloperModels.tsx'
 
 const DiagramView = lazy(() => import('./FlowchartView.tsx'))
 
 const API = '/api'
-type Conversation = { id: number; title: string; model: string; created_at: string; updated_at: string }
+type Conversation = { id: number; user_id: number; title: string; model: string; created_at: string; updated_at: string }
 type ImageAttachment = { id?: number; name: string; media_type: string; data_url: string }
 type PendingImage = { id: string; file: File; previewUrl: string }
 type Message = { id: number; role: 'user' | 'assistant'; content: string; reasoning_content: string; status: string; created_at: string; attachments?: ImageAttachment[] }
-type User = { id: number; username: string; email: string }
+type PythonOutput = { output_type: string; name?: string; text?: string; data?: Record<string, unknown>; ename?: string; evalue?: string; traceback?: string[] }
+type PythonExecution = { id: string; code: string; source: string; status: string; outputs: PythonOutput[]; error: string; created_at: string }
+type ChatTimelineEntry =
+  | { type: 'message'; message: Message; index: number }
+  | { type: 'execution'; execution: PythonExecution; index: number }
+type User = { id: number; username: string; email: string; is_developer: boolean }
 type ModelOption = { id: string; name: string; tier: 'standard' | 'premium'; description: string; supports_images: boolean }
 type ModelCatalog = { premium_enabled: boolean; premium_configured: boolean; models: ModelOption[] }
 const PREMIUM_MODEL_ID = 'stepfun-ai/step-5-preview'
@@ -105,6 +111,95 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
       </pre>
     </div>
   )
+}
+
+function HtmlPreview({ html, title }: { html: string; title: string }) {
+  const srcDoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline' https://cdn.plot.ly; script-src 'unsafe-inline' https://cdn.plot.ly; connect-src 'none';"><meta name="viewport" content="width=device-width, initial-scale=1">${html}`
+  return <iframe className="python-html-output" title={title} sandbox="allow-scripts" srcDoc={srcDoc} />
+}
+
+function PythonOutputView({ output }: { output: PythonOutput }) {
+  if (output.output_type === 'stream') {
+    return <pre className={`python-stream ${output.name === 'stderr' ? 'is-stderr' : ''}`}>{output.text}</pre>
+  }
+  if (output.output_type === 'error') {
+    return <pre className="python-traceback">{(output.traceback || []).join('\n') || `${output.ename || 'Error'}: ${output.evalue || ''}`}</pre>
+  }
+  const data = output.data || {}
+  if (typeof data['image/png'] === 'string') {
+    return <img className="python-image-output" src={`data:image/png;base64,${data['image/png']}`} alt="Python-generated plot" />
+  }
+  const plotly = data['application/vnd.plotly.v1+json']
+  if (plotly && typeof plotly === 'object') {
+    const figure = JSON.stringify(plotly).replace(/</g, '\\u003c')
+    return <HtmlPreview title="Interactive Plotly chart" html={`<div id="plot"></div><script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script><script>const f=${figure};Plotly.newPlot('plot',f.data||[],f.layout||{}, {responsive:true});</script>`} />
+  }
+  if (typeof data['text/html'] === 'string') {
+    return <HtmlPreview title="Python HTML output" html={data['text/html']} />
+  }
+  if (typeof data['text/markdown'] === 'string') {
+    return <div className="python-markdown-output"><ReactMarkdown remarkPlugins={[remarkGfm]}>{data['text/markdown']}</ReactMarkdown></div>
+  }
+  const plain = data['text/plain']
+  const jsonOutput = data['application/json']
+  if (typeof plain === 'string' || jsonOutput !== undefined) {
+    const value = typeof plain === 'string' ? plain : JSON.stringify(jsonOutput, null, 2)
+    return <pre className="python-stream">{value}</pre>
+  }
+  return null
+}
+
+function PythonExecutionCell({ execution }: { execution: PythonExecution }) {
+  const statusLabel = execution.status === 'complete' ? 'Complete' : execution.status === 'error' ? 'Error' : 'Running'
+  return (
+    <details className={`python-execution-cell ${execution.status}`} open>
+      <summary><Code2 size={14} /><span>Python execution</span><small>{statusLabel}</small></summary>
+      <CodeBlock language="python" code={execution.code} />
+      {execution.outputs.map((output, index) => <PythonOutputView key={`${execution.id}-${index}`} output={output} />)}
+      {execution.error && !execution.outputs.some(output => output.output_type === 'error') && <pre className="python-traceback">{execution.error}</pre>}
+    </details>
+  )
+}
+
+function buildChatTimeline(messages: Message[], executions: PythonExecution[]): ChatTimelineEntry[] {
+  const timestamp = (value: string) => Date.parse(/[zZ]|[+-]\d{2}:?\d{2}$/.test(value) ? value : `${value}Z`)
+  const orderedMessages = messages
+    .map((message, index) => ({ message, index }))
+    .sort((left, right) => timestamp(left.message.created_at) - timestamp(right.message.created_at) || left.index - right.index)
+  const orderedExecutions = [...executions].sort((left, right) => timestamp(left.created_at) - timestamp(right.created_at))
+  const executionsByAssistant = new Map<number, PythonExecution[]>()
+  const unassignedExecutions: PythonExecution[] = []
+
+  for (const execution of orderedExecutions) {
+    const executionTime = timestamp(execution.created_at)
+    let assistantMessage: Message | undefined
+    for (const entry of orderedMessages) {
+      if (timestamp(entry.message.created_at) > executionTime) break
+      assistantMessage = entry.message.role === 'user' ? undefined : entry.message
+    }
+    if (!assistantMessage) {
+      unassignedExecutions.push(execution)
+      continue
+    }
+    const assistantExecutions = executionsByAssistant.get(assistantMessage.id) || []
+    assistantExecutions.push(execution)
+    executionsByAssistant.set(assistantMessage.id, assistantExecutions)
+  }
+
+  const timeline: ChatTimelineEntry[] = []
+  for (const { message, index } of orderedMessages) {
+    if (message.role === 'assistant') {
+      for (const execution of executionsByAssistant.get(message.id) || []) {
+        timeline.push({ type: 'execution', execution, index })
+      }
+    }
+    timeline.push({ type: 'message', message, index })
+  }
+
+  for (const [index, execution] of unassignedExecutions.entries()) {
+    timeline.push({ type: 'execution', execution, index: orderedMessages.length + index })
+  }
+  return timeline
 }
 
 function readImageAsDataUrl(file: File): Promise<string> {
@@ -334,7 +429,7 @@ function groupConversations(items: Conversation[]) {
   return groups
 }
 
-function MessageView({ message, onCopy, onEdit, onDelete }: { message: Message; onCopy: () => void; onEdit: () => void; onDelete: () => void }) {
+function MessageView({ message, canManage, onCopy, onEdit, onDelete }: { message: Message; canManage: boolean; onCopy: () => void; onEdit: () => void; onDelete: () => void }) {
   const [thinkingOpen, setThinkingOpen] = useState(false)
   const [feedback, setFeedback] = useState<'up' | 'down' | null>(null)
   return (
@@ -393,7 +488,7 @@ function MessageView({ message, onCopy, onEdit, onDelete }: { message: Message; 
       )}
       {message.status === 'streaming' && <span className="stream-cursor" />}
       {message.role === 'assistant' && message.status !== 'streaming' && <div className="message-actions"><button title="Copy" onClick={onCopy}><Copy size={14} /></button><button title="Good response" className={feedback === 'up' ? 'selected' : ''} onClick={() => setFeedback('up')}><ThumbsUp size={14} /></button><button title="Poor response" className={feedback === 'down' ? 'selected' : ''} onClick={() => setFeedback('down')}><ThumbsDown size={14} /></button></div>}
-      {message.role === 'user' && <div className="message-actions user-actions"><button title="Edit and resend" onClick={onEdit}><Edit3 size={14} /></button><button title="Delete" onClick={onDelete}><Trash2 size={14} /></button></div>}
+      {message.role === 'user' && canManage && <div className="message-actions user-actions"><button title="Edit and resend" onClick={onEdit}><Edit3 size={14} /></button><button title="Delete" onClick={onDelete}><Trash2 size={14} /></button></div>}
     </article>
   )
 }
@@ -409,10 +504,18 @@ function App() {
   const [attachmentMenuOpen, setAttachmentMenuOpen] = useState(false)
   const [attachmentError, setAttachmentError] = useState('')
   const [streaming, setStreaming] = useState(false)
+  const [pythonPanelOpen, setPythonPanelOpen] = useState(false)
+  const [pythonExecutions, setPythonExecutions] = useState<PythonExecution[]>([])
+  const [pythonConnected, setPythonConnected] = useState(false)
+  const [pythonError, setPythonError] = useState('')
+  const [pythonNotice, setPythonNotice] = useState('')
+  const [pythonFileBusy, setPythonFileBusy] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [search, setSearch] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [settings, setSettings] = useState({ preferred_model: 'thinkingmachines/inkling-2-mini', temperature: 1, top_p: 1, max_tokens: 1024, reasoning_effort: 'high', theme: 'light' })
+  const [settingsError, setSettingsError] = useState('')
+  const [developerOpen, setDeveloperOpen] = useState(false)
+  const [settings, setSettings] = useState({ preferred_model: 'thinkingmachines/inkling-2-mini', temperature: 1, top_p: 1, max_tokens: 16384, reasoning_effort: 'medium', theme: 'light' })
   const [modelCatalog, setModelCatalog] = useState<ModelCatalog>({ premium_enabled: false, premium_configured: false, models: [] })
   const [modelCatalogLoading, setModelCatalogLoading] = useState(false)
   const [modelMenuOpen, setModelMenuOpen] = useState(false)
@@ -429,6 +532,8 @@ function App() {
   const attachmentPickerRef = useRef<HTMLDivElement>(null)
   const imageInputRef = useRef<HTMLInputElement>(null)
   const textInputRef = useRef<HTMLInputElement>(null)
+  const pythonFileInputRef = useRef<HTMLInputElement>(null)
+  const pythonSocketRef = useRef<WebSocket | null>(null)
   const shouldAutoScrollRef = useRef(true)
   const sendingRef = useRef(false)
   const temporaryMessageId = useRef(-1)
@@ -446,7 +551,90 @@ function App() {
     if (!token) return
     api('/conversations', token).then(r => r.ok ? r.json() : []).then(setConversations)
     api('/settings', token).then(r => r.ok ? r.json() : null).then(v => v && setSettings(v))
+    api('/auth/me', token).then(r => r.ok ? r.json() : null).then((profile: User | null) => {
+      if (profile) {
+        setUser(profile)
+        sessionStorage.setItem('vesper-user', JSON.stringify(profile))
+      }
+    })
   }, [token])
+  useEffect(() => {
+    if (!token || !activeId) return
+    let cancelled = false
+    api(`/conversations/${activeId}/python/executions`, token)
+      .then(response => response.ok ? response.json() : [])
+      .then((items: PythonExecution[]) => { if (!cancelled) setPythonExecutions(items.filter(item => item.source === 'assistant')) })
+      .catch(() => { if (!cancelled) setPythonError('Could not load Python execution history.') })
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+    const socket = new WebSocket(`${protocol}//${window.location.host}/api/conversations/${activeId}/python/ws`)
+    pythonSocketRef.current = socket
+    socket.onopen = () => socket.send(JSON.stringify({ action: 'authenticate', token }))
+    socket.onclose = () => {
+      if (!cancelled) {
+        setPythonConnected(false)
+        setPythonError(current => current || 'Python session disconnected. Check the backend and reconnect.')
+        pythonSocketRef.current = null
+      }
+    }
+    socket.onerror = () => { if (!cancelled) setPythonError('Python session connection failed. Check the backend and Docker Engine.') }
+    socket.onmessage = event => {
+      const update = JSON.parse(event.data) as {
+        type: string
+        execution_id?: string
+        code?: string
+        source?: string
+        output?: PythonOutput
+        execution?: PythonExecution
+        status?: string
+        outputs?: PythonOutput[]
+        error?: string
+        message?: string
+      }
+      if (update.type === 'authenticated') {
+        if (!cancelled) setPythonConnected(true)
+      } else if (update.type === 'started' && update.execution_id && update.code !== undefined && update.source === 'assistant') {
+        setPythonError('')
+        setPythonNotice('')
+        const executionId = update.execution_id
+        const code = update.code
+        setPythonExecutions(current => current.some(item => item.id === executionId)
+          ? current
+          : [...current, { id: executionId, code, source: 'assistant', status: 'running', outputs: [], error: '', created_at: new Date().toISOString() }])
+      } else if (update.type === 'output' && update.execution_id && update.output) {
+        const output = update.output
+        setPythonExecutions(current => current.map(item => item.id === update.execution_id
+          ? { ...item, outputs: [...item.outputs, output] }
+          : item))
+      } else if (update.type === 'complete' && update.execution_id) {
+        setPythonExecutions(current => current.map(item => item.id === update.execution_id
+          ? { ...item, status: update.status || 'complete', outputs: update.outputs || item.outputs, error: update.error || '' }
+          : item))
+      } else if (update.type === 'stored' && update.execution) {
+        const execution = update.execution
+        if (execution.source !== 'assistant') return
+        setPythonExecutions(current => {
+          const index = current.findIndex(item => item.id === execution.id)
+          if (index < 0) return [...current, execution]
+          return current.map(item => item.id === execution.id
+            ? { ...execution, created_at: item.created_at || execution.created_at }
+            : item)
+        })
+      } else if (update.type === 'runtime_error') {
+        setPythonError(update.message || 'Python execution failed.')
+      } else if (update.type === 'restarted') {
+        setPythonError('')
+        setPythonNotice('Python kernel restarted; variables were cleared.')
+      } else if (update.type === 'cleaned') {
+        setPythonError('')
+        setPythonNotice('Python kernel and uploaded files were removed.')
+      }
+    }
+    return () => {
+      cancelled = true
+      socket.close()
+      if (pythonSocketRef.current === socket) pythonSocketRef.current = null
+    }
+  }, [token, activeId])
   useEffect(() => {
     if (!token) return
     let cancelled = false
@@ -484,7 +672,7 @@ function App() {
   useEffect(() => {
     if (!shouldAutoScrollRef.current) return
     bottomRef.current?.scrollIntoView({ behavior: streaming ? 'auto' : 'smooth', block: 'end' })
-  }, [messages, streaming])
+  }, [messages, pythonExecutions, streaming])
 
   function handleAuth(newToken: string, newUser: User) {
     sessionStorage.setItem('vesper-token', newToken); sessionStorage.setItem('vesper-user', JSON.stringify(newUser))
@@ -499,9 +687,67 @@ function App() {
   }
   async function openConversation(id: number) {
     shouldAutoScrollRef.current = true
+    setModelMenuOpen(false)
+    setPythonExecutions([])
+    setPythonError('')
+    setPythonNotice('')
+    setPythonConnected(false)
     setActiveId(id); setSidebarOpen(false)
     const res = await api(`/conversations/${id}/messages`, token)
     if (res.ok) setMessages(await res.json())
+  }
+  function sendPythonAction(action: 'restart' | 'interrupt' | 'cleanup') {
+    const socket = pythonSocketRef.current
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      setPythonError('Python session is not connected yet. Try again in a moment.')
+      return
+    }
+    setPythonError('')
+    setPythonNotice('')
+    socket.send(JSON.stringify({ action }))
+  }
+  async function exportPythonNotebook() {
+    if (!activeId) return
+    try {
+      const response = await api(`/conversations/${activeId}/python/notebook`, token, { headers: {} })
+      if (!response.ok) throw new Error('Could not export this Python session.')
+      const blobUrl = URL.createObjectURL(await response.blob())
+      const link = document.createElement('a')
+      link.href = blobUrl
+      link.download = `vesper-${activeId}.ipynb`
+      link.click()
+      URL.revokeObjectURL(blobUrl)
+    } catch (error) {
+      setPythonError(error instanceof Error ? error.message : 'Could not export this Python session.')
+    }
+  }
+  async function uploadPythonFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0]
+    event.currentTarget.value = ''
+    if (!file || !activeId) return
+    setPythonFileBusy(true)
+    setPythonError('')
+    setPythonNotice('')
+    try {
+      const form = new FormData()
+      form.append('file', file)
+      const response = await fetch(`${API}/conversations/${activeId}/python/files`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.detail || 'Could not upload this file.')
+      setPythonNotice(`Uploaded ${file.name}. Use pandas to open "${result.path}".`)
+    } catch (error) {
+      setPythonError(error instanceof Error ? error.message : 'Could not upload this file.')
+    } finally {
+      setPythonFileBusy(false)
+    }
+  }
+  async function togglePythonPanel() {
+    if (!activeId) await newChat()
+    setPythonPanelOpen(open => !open)
   }
   async function newChat() {
     const model = modelCatalog.models.find(option => option.id === settings.preferred_model)
@@ -513,6 +759,10 @@ function App() {
     if (!res.ok) return
     const conversation = await res.json()
     shouldAutoScrollRef.current = true
+    setPythonExecutions([])
+    setPythonError('')
+    setPythonNotice('')
+    setPythonConnected(false)
     setConversations(v => [conversation, ...v]); setActiveId(conversation.id); setMessages([])
   }
   async function renameConversation(conversation: Conversation) {
@@ -525,7 +775,12 @@ function App() {
     if (!window.confirm('Delete this conversation?')) return
     await api(`/conversations/${id}`, token, { method: 'DELETE' })
     setConversations(v => v.filter(c => c.id !== id))
-    if (activeId === id) { setActiveId(null); setMessages([]) }
+    if (activeId === id) {
+      setActiveId(null)
+      setMessages([])
+      setPythonExecutions([])
+      setPythonConnected(false)
+    }
   }
 
   function handleImageSelection(event: ChangeEvent<HTMLInputElement>) {
@@ -624,6 +879,10 @@ function App() {
         if (!conversationResponse.ok) throw new Error(await conversationResponse.text() || 'Unable to create a conversation')
         const conversation: Conversation = await conversationResponse.json()
         id = conversation.id
+        setPythonExecutions([])
+        setPythonError('')
+        setPythonNotice('')
+        setPythonConnected(false)
         setActiveId(id)
         setConversations(current => [conversation, ...current])
       }
@@ -702,8 +961,19 @@ function App() {
     setMessages(v => v.filter(m => m.id !== message.id))
   }
   async function saveSettings() {
-    const res = await api('/settings', token, { method: 'PATCH', body: JSON.stringify(settings) })
-    if (res.ok) setSettings(await res.json())
+    try {
+      const res = await api('/settings', token, { method: 'PATCH', body: JSON.stringify(settings) })
+      if (!res.ok) {
+        setSettingsError(`Could not save settings (HTTP ${res.status}).`)
+        return false
+      }
+      setSettings(await res.json())
+      setSettingsError('')
+      return true
+    } catch (error) {
+      setSettingsError(error instanceof Error ? error.message : 'Could not save settings.')
+      return false
+    }
   }
   async function applyModelSelection(model: string) {
     const option = modelCatalog.models.find(item => item.id === model)
@@ -775,6 +1045,9 @@ function App() {
     pendingImages.forEach(image => URL.revokeObjectURL(image.previewUrl))
     setPendingImages([])
     setAttachmentError('')
+    setActiveId(null)
+    setPythonExecutions([])
+    setPythonConnected(false)
     sessionStorage.removeItem('vesper-token')
     sessionStorage.removeItem('vesper-user')
     setToken('')
@@ -782,8 +1055,11 @@ function App() {
   }
 
   if (!token || !user) return <AuthScreen onAuth={handleAuth} />
+  const timeline = buildChatTimeline(messages, pythonExecutions)
   const groups = groupConversations(conversations)
   const active = conversations.find(c => c.id === activeId)
+  const isConversationOwner = active?.user_id === user.id
+  const canManageActiveConversation = activeId === null || isConversationOwner
   const selectedModel = active?.model || settings.preferred_model
   const selectedModelOption = modelCatalog.models.find(model => model.id === selectedModel)
   const unlockModelOption = modelCatalog.models.find(model => model.id === unlockModelId)
@@ -797,21 +1073,47 @@ function App() {
         <button className="new-chat" onClick={newChat}><Plus size={17} /><span>New chat</span></button>
         <div className="search-box"><Search size={15} /><input aria-label="Search conversations" placeholder="Search" value={search} onChange={e => setSearch(e.target.value)} /></div>
         <nav className="conversation-list">
-          {filtered ? filtered.map(c => <div className={`conversation-row ${activeId === c.id ? 'active' : ''}`} key={c.id}><button onClick={() => openConversation(c.id)}><MessageSquare size={14} /><span>{c.title}</span></button><button className="row-menu" onClick={() => renameConversation(c)} title="Rename"><Edit3 size={13} /></button></div>) :
-            Object.entries(groups).filter(([, items]) => items.length).map(([label, items]) => <section key={label}><h3>{label}</h3>{items.map(c => <div className={`conversation-row ${activeId === c.id ? 'active' : ''}`} key={c.id}><button onClick={() => openConversation(c.id)}><span>{c.title}</span></button><div className="row-actions"><button onClick={() => renameConversation(c)} title="Rename"><Edit3 size={13} /></button><button onClick={() => deleteConversation(c.id)} title="Delete"><Trash2 size={13} /></button></div></div>)}</section>)}
+          {filtered ? filtered.map(c => <div className={`conversation-row ${activeId === c.id ? 'active' : ''}`} key={c.id}><button onClick={() => openConversation(c.id)}><MessageSquare size={14} /><span>{c.title}{c.user_id === user.id ? '' : ' · Shared'}</span></button>{c.user_id === user.id && <button className="row-menu" onClick={() => renameConversation(c)} title="Rename"><Edit3 size={13} /></button>}</div>) :
+            Object.entries(groups).filter(([, items]) => items.length).map(([label, items]) => <section key={label}><h3>{label}</h3>{items.map(c => <div className={`conversation-row ${activeId === c.id ? 'active' : ''}`} key={c.id}><button onClick={() => openConversation(c.id)}><span>{c.title}{c.user_id === user.id ? '' : ' · Shared'}</span></button>{c.user_id === user.id && <div className="row-actions"><button onClick={() => renameConversation(c)} title="Rename"><Edit3 size={13} /></button><button onClick={() => deleteConversation(c.id)} title="Delete"><Trash2 size={13} /></button></div>}</div>)}</section>)}
         </nav>
-        <div className="sidebar-footer"><button onClick={() => setSettingsOpen(true)}><Settings size={16} /><span>Settings</span></button><button className="profile" onClick={logout}><div className="avatar">{user.username.slice(0, 1).toUpperCase()}</div><div><strong>{user.username}</strong><small>{user.email}</small></div><UserRound size={15} /></button><button className="logout-button" onClick={logout}><LogOut size={16} /><span>Log out</span></button></div>
+        <div className="sidebar-footer"><button onClick={() => setSettingsOpen(true)}><Settings size={16} /><span>Settings</span></button>{user.is_developer && <button className="developer-nav-button" onClick={() => setDeveloperOpen(true)}><ShieldCheck size={16} /><span>Developer</span></button>}<button className="profile" onClick={logout}><div className="avatar">{user.username.slice(0, 1).toUpperCase()}</div><div><strong>{user.username}</strong><small>{user.email}</small></div><UserRound size={15} /></button><button className="logout-button" onClick={logout}><LogOut size={16} /><span>Log out</span></button></div>
       </aside>
       <main className="chat-shell">
-        <header className="chat-header"><button className="mobile-menu" onClick={() => setSidebarOpen(v => !v)}><Menu size={19} /></button><div><h2>{active?.title || 'New conversation'}</h2><span className="model-indicator"><i className={selectedModelOption?.tier === 'premium' ? 'premium' : ''} /> {selectedModelOption?.name || 'Inkling 2 Mini'}</span></div><button className="header-more" title="Conversation options"><MoreHorizontal size={18} /></button></header>
+        <header className="chat-header"><button className="mobile-menu" onClick={() => setSidebarOpen(v => !v)}><Menu size={19} /></button><div><h2>{active?.title || 'New conversation'}</h2><span className="model-indicator"><i className={selectedModelOption?.tier === 'premium' ? 'premium' : ''} /> {selectedModelOption?.name || 'Inkling 2 Mini'}{active && !isConversationOwner ? ' · Shared' : ''}</span></div><button className="header-more" title="Conversation options"><MoreHorizontal size={18} /></button></header>
         <section className="chat-scroll" onScroll={event => {
           const { scrollHeight, scrollTop, clientHeight } = event.currentTarget
           shouldAutoScrollRef.current = scrollHeight - scrollTop - clientHeight <= 100
         }}>
-          {messages.length === 0 ? <div className="welcome"><div className="welcome-mark">V</div><h1>Intelligence at your fingertips.</h1><p>Explore ideas, solve problems, write code, and think deeper.</p><div className="prompt-grid">{[['Design a system','Sketch a clear architecture for a small collaborative workspace'],['Review my code','Help me find edge cases and improve maintainability'],['Explain a concept','Explain an advanced topic with practical examples'],['Write something','Draft a concise technical document or thoughtful email']].map(([title,prompt]) => <button key={title} onClick={() => send(prompt)}><strong>{title}</strong><span>{prompt}</span></button>)}</div></div> :
-            <div className="message-list">{messages.map(message => <MessageView key={`${message.role}-${message.id}`} message={message} onCopy={() => navigator.clipboard.writeText(message.content)} onEdit={() => editMessage(message)} onDelete={() => deleteMessage(message)} />)}<div ref={bottomRef} /></div>}
+          {timeline.length === 0
+            ? <div className="welcome"><div className="welcome-mark">V</div><h1>Intelligence at your fingertips.</h1><p>Explore ideas, solve problems, write code, and think deeper.</p><div className="prompt-grid">{[['Design a system','Sketch a clear architecture for a small collaborative workspace'],['Review my code','Help me find edge cases and improve maintainability'],['Explain a concept','Explain an advanced topic with practical examples'],['Write something','Draft a concise technical document or thoughtful email']].map(([title,prompt]) => <button key={title} onClick={() => send(prompt)}><strong>{title}</strong><span>{prompt}</span></button>)}</div></div>
+            : <div className="message-list">
+              {timeline.map(entry => entry.type === 'message'
+                ? <MessageView key={`${entry.message.role}-${entry.message.id}`} message={entry.message} canManage={isConversationOwner} onCopy={() => navigator.clipboard.writeText(entry.message.content)} onEdit={() => editMessage(entry.message)} onDelete={() => deleteMessage(entry.message)} />
+                : <div className="python-execution-list" key={`python-${entry.execution.id}`}><PythonExecutionCell execution={entry.execution} /></div>)}
+              <div ref={bottomRef} />
+            </div>}
         </section>
         <div className="composer-wrap">
+          {pythonPanelOpen && (
+            <section className="python-panel" aria-label="Python execution">
+              <div className="python-panel-heading">
+                <div><strong>Python session</strong><small>{pythonConnected ? 'Connected · Vesper runs code on your behalf' : 'Connecting to isolated kernel…'}</small></div>
+                <button type="button" aria-label="Close Python panel" onClick={() => setPythonPanelOpen(false)}><X size={16} /></button>
+              </div>
+              <div className="python-panel-tools">
+                {isConversationOwner && <>
+                  <button type="button" onClick={() => sendPythonAction('interrupt')} disabled={!pythonConnected}><Square size={13} />Interrupt</button>
+                  <button type="button" onClick={() => sendPythonAction('restart')} disabled={!pythonConnected}><RotateCcw size={13} />Restart</button>
+                  <button type="button" onClick={() => { if (window.confirm('Remove this kernel session and its uploaded files?')) sendPythonAction('cleanup') }} disabled={!pythonConnected}><Trash2 size={13} />Delete session</button>
+                  <button type="button" onClick={() => pythonFileInputRef.current?.click()} disabled={!activeId || pythonFileBusy}><Upload size={13} />{pythonFileBusy ? 'Uploading…' : 'Upload data'}</button>
+                </>}
+                <button type="button" onClick={() => void exportPythonNotebook()} disabled={!activeId}><Download size={13} />Export notebook</button>
+              </div>
+              {pythonError && <p className="python-panel-error" role="status">{pythonError}</p>}
+              {pythonNotice && <p className="python-panel-notice" role="status">{pythonNotice}</p>}
+              {isConversationOwner && <input ref={pythonFileInputRef} className="file-input-hidden" type="file" accept=".csv,.xls,.xlsx" onChange={event => void uploadPythonFile(event)} />}
+            </section>
+          )}
           {!!pendingImages.length && (
             <div className="pending-images" aria-label={`${pendingImages.length} attached images`}>
               {pendingImages.map(image => (
@@ -829,13 +1131,13 @@ function App() {
           <div className="composer-tools">
             <div className="composer-tool-group">
               <div className="model-picker" ref={modelPickerRef}>
-                <button type="button" className={`model-picker-trigger ${selectedModelOption?.tier === 'premium' ? 'is-premium' : ''}`} onClick={() => { setModelMenuOpen(open => !open); setModelError('') }} aria-haspopup="dialog" aria-expanded={modelMenuOpen}>
+                <button type="button" className={`model-picker-trigger ${selectedModelOption?.tier === 'premium' ? 'is-premium' : ''}`} disabled={!canManageActiveConversation} title={canManageActiveConversation ? 'Choose a model' : 'Only the conversation owner can change the model'} onClick={() => { setModelMenuOpen(open => !open); setModelError('') }} aria-haspopup="dialog" aria-expanded={modelMenuOpen && canManageActiveConversation}>
                   {selectedModelOption?.tier === 'premium' ? <Crown size={15} /> : <Sparkles size={15} />}
                   <span>{selectedModelOption?.name || 'Inkling 2 Mini'}</span>
                   {selectedModelOption?.tier === 'premium' && <span className="premium-badge">PREMIUM</span>}
-                  <ChevronDown size={14} />
+                  {canManageActiveConversation && <ChevronDown size={14} />}
                 </button>
-                {modelMenuOpen && <div className="model-menu" role="dialog" aria-label="Choose a model">
+                {modelMenuOpen && canManageActiveConversation && <div className="model-menu" role="dialog" aria-label="Choose a model">
                   <div className="model-menu-heading"><span>Choose a model</span><button type="button" aria-label="Close model menu" onClick={() => setModelMenuOpen(false)}><X size={15} /></button></div>
                   {modelCatalog.models.map(option => {
                     const locked = option.tier === 'premium' && !modelCatalog.premium_enabled
@@ -892,6 +1194,7 @@ function App() {
                   </div>
                 )}
               </div>
+              <button type="button" className={`attach-button python-toggle ${pythonPanelOpen ? 'active' : ''}`} onClick={() => void togglePythonPanel()} title="Python session controls" aria-label="Python session controls" aria-expanded={pythonPanelOpen}><Code2 size={17} /></button>
               <input ref={imageInputRef} className="file-input-hidden" type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple onChange={handleImageSelection} />
               <input ref={textInputRef} className="file-input-hidden" type="file" accept=".txt,.md,.py,.js,.ts,.tsx,.json,.csv" onChange={handleTextSelection} />
             </div>
@@ -900,7 +1203,24 @@ function App() {
           </div>
         </div>
       </main>
-      {settingsOpen && <div className="modal-backdrop" onMouseDown={() => setSettingsOpen(false)}><section className="settings-modal" onMouseDown={e => e.stopPropagation()}><div className="modal-header"><div><h2>Model settings</h2><p>Configure Vesper’s inference behavior.</p></div><button onClick={() => setSettingsOpen(false)}><X size={18} /></button></div><p className="model-settings-note">Choose your model from the message composer.</p><label>Temperature <span>{settings.temperature}</span><input type="range" min="0" max="2" step="0.1" value={settings.temperature} onChange={e => setSettings(v => ({...v,temperature:Number(e.target.value)}))} /></label><label>Top P <span>{settings.top_p}</span><input type="range" min="0" max="1" step="0.05" value={settings.top_p} onChange={e => setSettings(v => ({...v,top_p:Number(e.target.value)}))} /></label><label>Maximum tokens<input type="number" min="1" max="4096" value={settings.max_tokens} onChange={e => setSettings(v => ({...v,max_tokens:Number(e.target.value)}))} /></label><label>Reasoning effort<select value={settings.reasoning_effort} onChange={e => setSettings(v => ({...v,reasoning_effort:e.target.value}))}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label><button className="primary-button" onClick={async()=>{await saveSettings();setSettingsOpen(false)}}>Save settings</button></section></div>}
+      {settingsOpen && (
+        <div className="modal-backdrop" onMouseDown={() => setSettingsOpen(false)}>
+          <section className="settings-modal" onMouseDown={e => e.stopPropagation()}>
+            <div className="modal-header">
+              <div><h2>Model settings</h2><p>Configure Vesper’s inference behavior.</p></div>
+              <button onClick={() => setSettingsOpen(false)}><X size={18} /></button>
+            </div>
+            <p className="model-settings-note">Choose your model from the message composer.</p>
+            <label>Temperature <span>{settings.temperature}</span><input type="range" min="0" max="2" step="0.1" value={settings.temperature} onChange={e => setSettings(v => ({ ...v, temperature: Number(e.target.value) }))} /></label>
+            <label>Top P <span>{settings.top_p}</span><input type="range" min="0" max="1" step="0.05" value={settings.top_p} onChange={e => setSettings(v => ({ ...v, top_p: Number(e.target.value) }))} /></label>
+            <label>Maximum tokens<input type="number" min="1" max="16384" value={settings.max_tokens} onChange={e => setSettings(v => ({ ...v, max_tokens: Number(e.target.value) }))} /></label>
+            <label>Reasoning effort<select value={settings.reasoning_effort} onChange={e => setSettings(v => ({ ...v, reasoning_effort: e.target.value }))}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
+            {settingsError && <p className="settings-error" role="alert">{settingsError}</p>}
+            <button className="primary-button" onClick={async () => { if (await saveSettings()) setSettingsOpen(false) }}>Save settings</button>
+          </section>
+        </div>
+      )}
+      {developerOpen && user.is_developer && <DeveloperModels token={token} onClose={() => setDeveloperOpen(false)} onModelsChanged={reloadModelCatalog} />}
     </div>
   )
 }

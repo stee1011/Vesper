@@ -1,8 +1,10 @@
 from datetime import datetime
 import base64
 import binascii
+import re
 from typing import Literal
-from pydantic import BaseModel, EmailStr, Field, ValidationInfo, field_validator, model_validator
+from urllib.parse import urlsplit
+from pydantic import BaseModel, EmailStr, Field, SecretStr, ValidationInfo, field_validator, model_validator
 
 
 class RegisterRequest(BaseModel):
@@ -27,6 +29,92 @@ class UserResponse(BaseModel):
     username: str
     email: str
     created_at: datetime
+    is_developer: bool = False
+
+    model_config = {"from_attributes": True}
+
+
+def _validate_model_api_url(value: str) -> str:
+    try:
+        parsed = urlsplit(value)
+        hostname = parsed.hostname
+        parsed.port
+    except ValueError as error:
+        raise ValueError("Enter a valid API URL") from error
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("API URL must be an HTTP(S) URL without credentials, query, or fragment")
+    if parsed.scheme != "https" and hostname not in {"localhost", "127.0.0.1", "::1"}:
+        raise ValueError("Non-local model API URLs must use HTTPS")
+    return value.rstrip("/")
+
+
+class SystemModelCreate(BaseModel):
+    model_id: str = Field(min_length=1, max_length=200, pattern=r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=300)
+    api_url: str = Field(min_length=1, max_length=1000)
+    api_key: SecretStr = Field(min_length=1, max_length=8192)
+    supports_images: bool = False
+    tier: Literal["standard", "premium"] = "premium"
+
+    @field_validator("api_url")
+    @classmethod
+    def validate_api_url(cls, value: str) -> str:
+        return _validate_model_api_url(value)
+
+    @field_validator("model_id", "name")
+    @classmethod
+    def trim_required_strings(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("This field cannot be blank")
+        return trimmed
+
+    @field_validator("api_key")
+    @classmethod
+    def validate_api_key(cls, value: SecretStr) -> SecretStr:
+        if not value.get_secret_value().strip():
+            raise ValueError("API key cannot be blank")
+        return value
+
+
+class SystemModelUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=300)
+    api_url: str | None = Field(default=None, min_length=1, max_length=1000)
+    api_key: SecretStr | None = Field(default=None, min_length=1, max_length=8192)
+    supports_images: bool | None = None
+    tier: Literal["standard", "premium"] | None = None
+
+    @field_validator("api_url")
+    @classmethod
+    def validate_api_url(cls, value: str | None) -> str | None:
+        return _validate_model_api_url(value) if value is not None else None
+
+    @field_validator("api_key")
+    @classmethod
+    def validate_api_key(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None and not value.get_secret_value().strip():
+            raise ValueError("API key cannot be blank")
+        return value
+
+
+class SystemModelAdminResponse(BaseModel):
+    id: int
+    model_id: str
+    name: str
+    description: str
+    api_url: str
+    has_api_key: bool
+    supports_images: bool
+    tier: Literal["standard", "premium"]
 
     model_config = {"from_attributes": True}
 
@@ -46,6 +134,7 @@ class ConversationModelUpdate(BaseModel):
 
 class ConversationResponse(BaseModel):
     id: int
+    user_id: int
     title: str
     model: str
     created_at: datetime
@@ -143,7 +232,7 @@ class SettingsUpdate(BaseModel):
     preferred_model: str | None = None
     temperature: float | None = Field(default=None, ge=0, le=2)
     top_p: float | None = Field(default=None, ge=0, le=1)
-    max_tokens: int | None = Field(default=None, ge=1, le=4096)
+    max_tokens: int | None = Field(default=None, ge=1, le=16384)
     reasoning_effort: str | None = Field(default=None, pattern="^(low|medium|high)$")
     theme: str | None = Field(default=None, pattern="^(light|dark)$")
 

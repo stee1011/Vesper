@@ -1,18 +1,57 @@
+from urllib.parse import urlsplit, urlunsplit
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+LOCALHOST_ORIGIN_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def expand_cors_origins(configured_origins: str) -> set[str]:
+    origins = {origin.strip() for origin in configured_origins.split(",") if origin.strip()}
+    for origin in tuple(origins):
+        try:
+            parsed = urlsplit(origin)
+            port = parsed.port
+        except ValueError:
+            continue
+        if (
+            parsed.scheme not in {"http", "https"}
+            or parsed.hostname not in LOCALHOST_ORIGIN_HOSTS
+            or parsed.path
+            or parsed.query
+            or parsed.fragment
+            or parsed.username is not None
+            or parsed.password is not None
+        ):
+            continue
+        port_suffix = f":{port}" if port is not None else ""
+        for host in LOCALHOST_ORIGIN_HOSTS:
+            authority = f"[{host}]" if ":" in host else host
+            origins.add(urlunsplit((parsed.scheme, f"{authority}{port_suffix}", "", "", "")))
+    return origins
 
 
 class Settings(BaseSettings):
     nvidia_api_key: str = ""
     nvidia_api_url: str = "https://integrate.api.nvidia.com/v1/chat/completions"
     nvidia_model: str = "thinkingmachines/inkling-2-mini"
+    nemotron_api_key: str = ""
+    nemotron_model: str = "nvidia/nemotron-3.5-super-vl-120b-a12b"
     minimax_model: str = "minimaxai/minimax-m3.1-flash"
     premium_model: str = "stepfun-ai/step-5-preview"
     premium_access_code: str = ""
+    developer_email: str = ""
+    model_key_encryption_key: str = ""
     jwt_secret: str = "change-me-in-production"
     jwt_algorithm: str = "HS256"
     access_token_minutes: int = 10080
     database_url: str = "sqlite:///./vesper.db"
     cors_origins: str = "http://localhost:5173"
+    python_kernel_image: str = "vesper-python-kernel:latest"
+    python_kernel_backend_container: str = ""
+    python_session_idle_minutes: int = 120
+    python_max_sessions: int = 8
+    share_conversations_across_users: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

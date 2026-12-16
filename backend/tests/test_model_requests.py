@@ -1,6 +1,7 @@
 import unittest
 
 from app.core.model_requests import apply_model_overrides
+from app.schemas.schemas import SettingsUpdate
 
 
 class ModelRequestTests(unittest.TestCase):
@@ -30,6 +31,23 @@ class ModelRequestTests(unittest.TestCase):
         self.assertEqual(body["frequency_penalty"], 0)
         self.assertEqual(body["presence_penalty"], 0)
         self.assertNotIn("reasoning_effort", body)
+
+    def test_nemotron_uses_documented_output_budget_and_reasoning_effort(self):
+        body = {"max_tokens": 4096}
+
+        apply_model_overrides(body, "nemotron", "premium", "minimax", "medium", "nemotron")
+
+        self.assertEqual(body["max_tokens"], 16384)
+        self.assertEqual(body["reasoning_effort"], "medium")
+
+    def test_settings_accept_sixteen_thousand_tokens(self):
+        settings = SettingsUpdate(max_tokens=16384, reasoning_effort="medium")
+
+        self.assertEqual(settings.max_tokens, 16384)
+        self.assertEqual(settings.reasoning_effort, "medium")
+
+        with self.assertRaises(ValueError):
+            SettingsUpdate(max_tokens=16385)
 
 
 if __name__ == "__main__":

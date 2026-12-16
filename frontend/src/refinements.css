@@ -238,6 +238,217 @@
   color: var(--vesper-brown-dark);
 }
 
+.developer-nav-button {
+  width: 100%;
+  height: 36px;
+  border: 0;
+  background: transparent;
+  color: #303632;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 8px;
+}
+
+.developer-nav-button:hover {
+  background: #e4e8e1;
+  border-radius: 7px;
+}
+
+.developer-backdrop {
+  z-index: 70;
+  overflow: auto;
+  padding: 20px;
+}
+
+.developer-modal {
+  width: min(820px, calc(100vw - 32px));
+  max-height: min(92vh, 960px);
+  overflow: auto;
+  padding: 22px;
+  border: 1px solid #dde1da;
+  border-radius: 12px;
+  background: #f8f9f6;
+  box-shadow: 10px 10px 30px rgba(40, 50, 40, 0.14);
+}
+
+.developer-modal h2,
+.developer-modal h3 {
+  margin: 0;
+  color: var(--vesper-brown-dark);
+  font-family: Fraunces, Georgia, serif;
+}
+
+.developer-modal h3 {
+  margin: 22px 0 10px;
+  font-size: 17px;
+}
+
+.developer-model-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 12px 0;
+  color: #303632;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.developer-model-security-note {
+  margin: 0 0 14px;
+  color: #737b75;
+  font-size: 12px;
+}
+
+.developer-model-form label small {
+  color: #737b75;
+  font-weight: 400;
+}
+
+.developer-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.developer-model-form input:not([type="checkbox"]),
+.developer-model-form select {
+  min-width: 0;
+  height: 40px;
+  border: 1px solid #dde1da;
+  border-radius: 6px;
+  background: #f3f4f1;
+  padding: 0 10px;
+  color: #303632;
+  font: inherit;
+}
+
+.developer-form-options {
+  align-items: end;
+}
+
+.developer-model-form .developer-checkbox {
+  min-height: 40px;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.developer-checkbox input {
+  accent-color: #668b79;
+}
+
+.developer-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.developer-form-actions .primary-button {
+  width: auto;
+  min-width: 150px;
+  margin: 0;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
+}
+
+.developer-form-actions button:not(.primary-button),
+.developer-model-actions button {
+  min-height: 36px;
+  border: 1px solid #dde1da;
+  border-radius: 6px;
+  background: transparent;
+  color: #59645d;
+  padding: 0 10px;
+}
+
+.developer-model-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 2px;
+  border-top: 1px solid #e3e6e0;
+}
+
+.developer-model-row>div:first-child {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.developer-model-row code,
+.developer-model-row small,
+.developer-empty {
+  color: #737b75;
+  overflow-wrap: anywhere;
+}
+
+.developer-model-row code {
+  font-size: 11px;
+}
+
+.developer-model-row small,
+.developer-empty,
+.developer-error,
+.developer-notice {
+  font-size: 12px;
+}
+
+.developer-model-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.developer-model-actions button {
+  width: 36px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+
+.developer-model-actions button:hover {
+  background: #e4e8e1;
+}
+
+.developer-error,
+.developer-notice {
+  padding: 9px 10px;
+  border-radius: 6px;
+}
+
+.developer-error {
+  background: #f4e7e5;
+  color: #a95a55;
+}
+
+.developer-notice {
+  background: #e7eee9;
+  color: #557763;
+}
+
+@media (max-width: 600px) {
+  .developer-backdrop {
+    padding: 10px;
+  }
+
+  .developer-modal {
+    width: 100%;
+    max-height: 96vh;
+    padding: 16px;
+  }
+
+  .developer-form-grid {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+}
+
 .auth-brand .auth-story {
   min-height: 3.2em;
   max-width: 470px;
@@ -246,6 +457,185 @@
   font-family: Fraunces, Georgia, serif;
   font-size: 19px;
   line-height: 1.55;
+}
+
+.python-panel,
+.python-execution-list {
+  width: min(800px, 100%);
+  margin: 0 auto 12px;
+}
+
+.python-panel {
+  padding: 12px;
+  border: 1px solid #ded5cc;
+  border-radius: 10px;
+  background: #fffefa;
+  box-shadow: 4px 4px 10px rgba(89, 72, 58, 0.06);
+}
+
+.python-panel-heading,
+.python-panel-tools,
+.python-execution-cell > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.python-panel-heading {
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.python-panel-heading div {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+}
+
+.python-panel-heading strong {
+  color: var(--vesper-brown-dark);
+  font-size: 13px;
+}
+
+.python-panel-heading small,
+.python-execution-cell summary small {
+  color: #77716c;
+  font-size: 11px;
+}
+
+.python-panel-heading button {
+  border: 0;
+  background: transparent;
+  color: #77716c;
+}
+
+.python-panel-tools {
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.python-panel-tools button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 8px;
+  border: 1px solid #e3dcd4;
+  border-radius: 6px;
+  background: #fff;
+  color: var(--vesper-brown-dark);
+  font-size: 11px;
+}
+
+.python-panel-tools button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.python-panel-error {
+  margin: 8px 0 0;
+  color: #9a5147;
+  font-size: 11px;
+  white-space: pre-wrap;
+}
+
+.python-panel-notice {
+  margin: 8px 0 0;
+  color: var(--vesper-brown-dark);
+  font-size: 11px;
+  white-space: pre-wrap;
+}
+
+.python-toggle.active {
+  color: var(--vesper-brown);
+  background: var(--vesper-sand);
+}
+
+.python-execution-list {
+  display: grid;
+  gap: 10px;
+}
+
+.python-execution-cell {
+  overflow: hidden;
+  border: 1px solid #ded5cc;
+  border-radius: 9px;
+  background: #fffefa;
+}
+
+.python-execution-cell > summary {
+  min-height: 36px;
+  padding: 0 10px;
+  list-style: none;
+  cursor: pointer;
+  color: var(--vesper-brown-dark);
+  font-size: 12px;
+}
+
+.python-execution-cell > summary::-webkit-details-marker {
+  display: none;
+}
+
+.python-execution-cell > summary span {
+  flex: 1;
+}
+
+.python-execution-cell .code-block {
+  margin: 0;
+  border-radius: 0;
+}
+
+.python-stream,
+.python-traceback {
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 12px/1.5 "Roboto Mono", monospace;
+}
+
+.python-stream {
+  color: #32302c;
+}
+
+.python-stream.is-stderr,
+.python-traceback {
+  color: #9a5147;
+  background: #fff6f3;
+}
+
+.python-image-output {
+  display: block;
+  max-width: 100%;
+  max-height: 560px;
+  margin: 8px auto;
+  object-fit: contain;
+}
+
+.python-html-output {
+  display: block;
+  width: 100%;
+  min-height: 300px;
+  border: 0;
+  background: #fff;
+}
+
+.python-markdown-output {
+  padding: 8px 12px;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 680px) {
+  .python-panel,
+  .python-execution-list {
+    width: 100%;
+  }
+
+  .python-panel-heading div {
+    display: grid;
+    gap: 2px;
+  }
 }
 
 .typing-caret {
@@ -1486,6 +1876,12 @@
 .model-settings-note {
   margin: 8px 0 14px;
   color: var(--chat-muted);
+  font-size: 12px;
+}
+
+.settings-error {
+  margin: 0 0 12px;
+  color: #b14840;
   font-size: 12px;
 }
 

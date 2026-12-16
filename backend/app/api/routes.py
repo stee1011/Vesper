@@ -1,6 +1,7 @@
 import json
 import asyncio
 import hmac
+import logging
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session, selectinload
@@ -13,7 +14,19 @@ from ..core.security import hash_password, verify_password, create_access_token
 from ..core.persona import SYSTEM_INSTRUCTIONS
 from ..core.multimodal import build_multimodal_content
 from ..core.model_requests import apply_model_overrides
-from ..models.database import get_db, User, Conversation, Message, MessageAttachment, UserSettings, PremiumEntitlement
+from ..core.model_registry import decrypt_api_key, get_registered_model, is_developer, supports_images
+from ..core.python_runtime import PythonRuntimeUnavailable, python_kernel_manager
+from ..models.database import (
+    get_db,
+    User,
+    Conversation,
+    Message,
+    MessageAttachment,
+    UserSettings,
+    PremiumEntitlement,
+    SystemModel,
+)
+from .python_routes import execute_tool_code
 from ..schemas.schemas import (
     RegisterRequest, LoginRequest, TokenResponse, UserResponse,
     ConversationCreate, ConversationUpdate, ConversationModelUpdate, ConversationResponse,
@@ -22,11 +35,21 @@ from ..schemas.schemas import (
 )
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+
+
+def accessible_conversation(db: Session, conversation_id: int, user: User) -> Conversation:
+    conversation = db.get(Conversation, conversation_id)
+    if not conversation or (
+        conversation.user_id != user.id and not settings.share_conversations_across_users
+    ):
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return conversation
 
 
 def owned_conversation(db: Session, conversation_id: int, user: User) -> Conversation:
-    conversation = db.get(Conversation, conversation_id)
-    if not conversation or conversation.user_id != user.id:
+    conversation = accessible_conversation(db, conversation_id, user)
+    if conversation.user_id != user.id:
         raise HTTPException(status_code=404, detail="Conversation not found")
     return conversation
 
@@ -36,9 +59,20 @@ def premium_enabled(db: Session, user: User) -> bool:
 
 
 def validate_model_access(model: str, db: Session, user: User) -> None:
-    if model not in {settings.nvidia_model, settings.minimax_model, settings.premium_model}:
+    registered_model = get_registered_model(db, model)
+    if model not in {
+        settings.nvidia_model,
+        settings.nemotron_model,
+        settings.minimax_model,
+        settings.premium_model,
+    } and registered_model is None:
         raise HTTPException(status_code=400, detail="Unsupported model")
-    if model in {settings.minimax_model, settings.premium_model} and not premium_enabled(db, user):
+    requires_premium = (
+        registered_model.tier == "premium"
+        if registered_model
+        else model in {settings.nemotron_model, settings.minimax_model, settings.premium_model}
+    )
+    if requires_premium and not premium_enabled(db, user):
         raise HTTPException(status_code=403, detail="Unlock premium access before selecting this model")
 
 
@@ -74,7 +108,13 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)):
 
 @router.get("/auth/me", response_model=UserResponse)
 def me(user: User = Depends(get_current_user)):
-    return user
+    return {
+        "id": user.id,
+        "username": user.username,
+        "email": user.email,
+        "created_at": user.created_at,
+        "is_developer": is_developer(user),
+    }
 
 
 @router.post("/auth/change-password")
@@ -93,6 +133,8 @@ def logout():
 
 @router.delete("/auth/account")
 def delete_account(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    for conversation_id in db.scalars(select(Conversation.id).where(Conversation.user_id == user.id)):
+        python_kernel_manager.remove_conversation(user.id, conversation_id)
     db.delete(user)
     db.commit()
     return {"status": "ok"}
@@ -100,20 +142,37 @@ def delete_account(db: Session = Depends(get_db), user: User = Depends(get_curre
 
 @router.get("/conversations", response_model=list[ConversationResponse])
 def conversations(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    return db.scalars(select(Conversation).where(Conversation.user_id == user.id).order_by(Conversation.updated_at.desc())).all()
+    query = select(Conversation)
+    if not settings.share_conversations_across_users:
+        query = query.where(Conversation.user_id == user.id)
+    return db.scalars(query.order_by(Conversation.updated_at.desc())).all()
 
 
 @router.get("/models")
 def models(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     unlocked = premium_enabled(db, user)
+    registered_models = db.scalars(select(SystemModel).order_by(SystemModel.name.asc())).all()
+    model_options = {
+        model["id"]: model
+        for model in [
+            {"id": settings.nvidia_model, "name": "Inkling 2 Mini", "tier": "standard", "description": "Balanced everyday assistant", "supports_images": True},
+            {"id": settings.nemotron_model, "name": "Nemotron 3.5 Super VL", "tier": "premium", "description": "NVIDIA · Vision and text", "supports_images": True},
+            {"id": settings.minimax_model, "name": "Minimax M3.1 Flash", "tier": "premium", "description": "NVIDIA · Flash model", "supports_images": False},
+            {"id": settings.premium_model, "name": "Step 5 Preview", "tier": "premium", "description": "StepFun · Preview model", "supports_images": True},
+        ]
+    }
+    for model in registered_models:
+        model_options[model.model_id] = {
+            "id": model.model_id,
+            "name": model.name,
+            "tier": model.tier,
+            "description": model.description,
+            "supports_images": model.supports_images,
+        }
     return {
         "premium_enabled": unlocked,
         "premium_configured": bool(settings.premium_access_code),
-        "models": [
-            {"id": settings.nvidia_model, "name": "Inkling 2 Mini", "tier": "standard", "description": "Balanced everyday assistant", "supports_images": True},
-            {"id": settings.minimax_model, "name": "Minimax M3.1 Flash", "tier": "premium", "description": "NVIDIA · Flash model", "supports_images": False},
-            {"id": settings.premium_model, "name": "Step 5 Preview", "tier": "premium", "description": "StepFun · Preview model", "supports_images": True},
-        ],
+        "models": list(model_options.values()),
     }
 
 
@@ -143,7 +202,7 @@ def create_conversation(payload: ConversationCreate, db: Session = Depends(get_d
 
 @router.get("/conversations/{conversation_id}", response_model=ConversationResponse)
 def get_conversation(conversation_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    return owned_conversation(db, conversation_id, user)
+    return accessible_conversation(db, conversation_id, user)
 
 
 @router.patch("/conversations/{conversation_id}", response_model=ConversationResponse)
@@ -178,6 +237,7 @@ def update_conversation_model(
 @router.delete("/conversations/{conversation_id}")
 def delete_conversation(conversation_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     conversation = owned_conversation(db, conversation_id, user)
+    python_kernel_manager.remove_conversation(user.id, conversation_id)
     db.delete(conversation)
     db.commit()
     return {"status": "ok"}
@@ -185,7 +245,7 @@ def delete_conversation(conversation_id: int, db: Session = Depends(get_db), use
 
 @router.get("/conversations/{conversation_id}/messages", response_model=list[MessageResponse])
 def messages(conversation_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    owned_conversation(db, conversation_id, user)
+    accessible_conversation(db, conversation_id, user)
     return db.scalars(
         select(Message)
         .options(selectinload(Message.attachments))
@@ -196,9 +256,9 @@ def messages(conversation_id: int, db: Session = Depends(get_db), user: User = D
 
 @router.post("/conversations/{conversation_id}/messages", response_model=MessageResponse)
 def add_message(conversation_id: int, payload: MessageCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    conversation = owned_conversation(db, conversation_id, user)
+    conversation = accessible_conversation(db, conversation_id, user)
     if payload.attachments:
-        if conversation.model not in {settings.nvidia_model, settings.premium_model}:
+        if not supports_images(db, conversation.model):
             raise HTTPException(status_code=400, detail="The selected model does not support image input")
         validate_model_access(conversation.model, db, user)
     message = Message(
@@ -269,10 +329,10 @@ def update_settings(payload: SettingsUpdate, db: Session = Depends(get_db), user
 
 @router.post("/conversations/{conversation_id}/stream")
 async def stream_message(conversation_id: int, payload: MessageCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    conversation = owned_conversation(db, conversation_id, user)
+    conversation = accessible_conversation(db, conversation_id, user)
     settings_row = db.scalar(select(UserSettings).where(UserSettings.user_id == user.id))
     model = conversation.model if conversation.model else (settings_row.preferred_model if settings_row else settings.nvidia_model)
-    if payload.attachments and model not in {settings.nvidia_model, settings.premium_model}:
+    if payload.attachments and not supports_images(db, model):
         raise HTTPException(status_code=400, detail="The selected model does not support image input")
     if payload.attachments:
         validate_model_access(model, db, user)
@@ -307,7 +367,8 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
         for attachment in message.attachments
     }
     recent_image_ids = set(sorted(recent_image_ids)[-8:])
-    image_input_supported = model in {settings.nvidia_model, settings.premium_model}
+    image_input_supported = supports_images(db, model)
+    registered_model = get_registered_model(db, model)
     model_messages = [{"role": "system", "content": SYSTEM_INSTRUCTIONS}]
     for message in history:
         if message.status == "streaming" and message.id == assistant.id:
@@ -338,62 +399,96 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
         reasoning_parts = []
         interrupted = False
         truncated = False
+        provider_failed = False
         failure_message = ""
         truncation_message = "The model reached its output-token limit before completing a final answer. Increase Max tokens in Settings and try again."
         try:
-            if not settings.nvidia_api_key:
-                failure_message = "NVIDIA_API_KEY is not configured on the server."
+            api_key = decrypt_api_key(registered_model) if registered_model else (
+                settings.nemotron_api_key or settings.nvidia_api_key
+                if model == settings.nemotron_model
+                else settings.nvidia_api_key
+            )
+            if not api_key:
+                failure_message = "NVIDIA_API_KEY or NEMOTRON_API_KEY is not configured on the server."
                 yield f"event: error\ndata: {failure_message}\n\n"
                 assistant.status = "error"
                 db.commit()
                 return
             headers = {
-                "Authorization": f"Bearer {settings.nvidia_api_key}",
+                "Authorization": f"Bearer {api_key}",
                 "Accept": "text/event-stream",
                 "Content-Type": "application/json",
             }
-            configured_max_tokens = settings_row.max_tokens if settings_row else 1024
-            # Step 5 uses the output budget for reasoning as well as its final answer.
-            body = {
+            configured_max_tokens = settings_row.max_tokens if settings_row else 16384
+            request_base = {
                 "model": model,
-                "messages": model_messages,
                 "temperature": settings_row.temperature if settings_row else 1,
                 "top_p": settings_row.top_p if settings_row else 1,
                 "max_tokens": max(configured_max_tokens, 4096) if model == settings.premium_model else configured_max_tokens,
                 "stream": True,
+                "tools": [{
+                    "type": "function",
+                    "function": {
+                        "name": "execute_python",
+                        "description": "Run Python in this conversation's persistent, isolated Jupyter kernel. Use for calculations, data analysis, CSV/Excel inspection, and plots. The user may have uploaded files in /uploads/. Inspect Python execution outputs and fix errors before presenting results.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"code": {"type": "string", "description": "Python code to execute"}},
+                            "required": ["code"],
+                            "additionalProperties": False,
+                        },
+                    },
+                }],
+                "tool_choice": "auto",
             }
             apply_model_overrides(
-                body,
+                request_base,
                 model,
                 settings.premium_model,
                 settings.minimax_model,
-                settings_row.reasoning_effort if settings_row else "high",
+                settings_row.reasoning_effort if settings_row else "medium",
+                nemotron_model=settings.nemotron_model,
+                custom_model=registered_model is not None,
             )
             async with httpx.AsyncClient(timeout=httpx.Timeout(120.0)) as client:
-                async with client.stream("POST", settings.nvidia_api_url, headers=headers, json=body) as response:
-                    if response.status_code >= 400:
-                        error_text = await response.aread()
-                        if response.status_code in {429, 503}:
-                            failure_message = "This model is busy right now. Please try again in a moment."
-                        else:
-                            failure_message = f"The model provider rejected the request (HTTP {response.status_code}). Check the model and API configuration."
-                        yield f"event: error\ndata: {failure_message}\n\n"
-                        assistant.status = "error"
-                        db.commit()
-                        return
-                    async for line in response.aiter_lines():
-                        if not line:
-                            continue
-                        if line.startswith("data:"):
+                while True:
+                    request_body = {**request_base, "messages": model_messages}
+                    tool_calls: dict[int, dict[str, Any]] = {}
+                    round_content: list[str] = []
+                    finish_reason = ""
+                    async with client.stream(
+                        "POST",
+                        registered_model.api_url if registered_model else settings.nvidia_api_url,
+                        headers=headers,
+                        json=request_body,
+                    ) as response:
+                        if response.status_code >= 400:
+                            await response.aread()
+                            logger.warning(
+                                "Model provider rejected %s request with HTTP %s (request ID: %s)",
+                                model,
+                                response.status_code,
+                                response.headers.get("NVCF-REQID", "unknown"),
+                            )
+                            if response.status_code in {429, 503}:
+                                failure_message = "This model is busy right now. Please try again in a moment."
+                            else:
+                                failure_message = f"The model provider rejected the request (HTTP {response.status_code}). Check the model and API configuration."
+                            yield f"event: error\ndata: {failure_message}\n\n"
+                            assistant.status = "error"
+                            provider_failed = True
+                            break
+                        async for line in response.aiter_lines():
+                            if not line or not line.startswith("data:"):
+                                continue
                             data = line[5:].strip()
                             if data == "[DONE]":
-                                yield "event: done\ndata: [DONE]\n\n"
                                 break
                             try:
-                                payload = json.loads(data)
+                                chunk = json.loads(data)
                             except json.JSONDecodeError:
                                 continue
-                            choice = payload.get("choices", [{}])[0]
+                            choice = chunk.get("choices", [{}])[0]
                             delta = choice.get("delta", {})
                             reasoning = delta.get("reasoning_content")
                             content = delta.get("content")
@@ -401,24 +496,100 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                                 reasoning_parts.append(reasoning)
                                 yield f"event: reasoning\ndata: {json.dumps({'text': reasoning})}\n\n"
                             if content:
+                                round_content.append(content)
                                 content_parts.append(content)
                                 yield f"event: content\ndata: {json.dumps({'text': content})}\n\n"
-                            if choice.get("finish_reason") == "length":
-                                truncated = True
-                                assistant.status = "error"
-                                yield f"event: error\ndata: {truncation_message}\n\n"
-                                break
+                            for item in delta.get("tool_calls", []):
+                                index = item.get("index", 0)
+                                call = tool_calls.setdefault(index, {
+                                    "id": "", "type": "function", "function": {"name": "", "arguments": ""},
+                                })
+                                if item.get("id"):
+                                    call["id"] = item["id"]
+                                function = item.get("function", {})
+                                call["function"]["name"] += function.get("name", "")
+                                call["function"]["arguments"] += function.get("arguments", "")
+                            if choice.get("finish_reason"):
+                                finish_reason = choice["finish_reason"]
+                    if provider_failed:
+                        break
+                    if finish_reason == "length":
+                        truncated = True
+                        assistant.status = "error"
+                        yield f"event: error\ndata: {truncation_message}\n\n"
+                        break
+                    if not tool_calls:
+                        yield "event: done\ndata: [DONE]\n\n"
+                        break
+                    normalized_calls = [tool_calls[index] for index in sorted(tool_calls)]
+                    model_messages.append({
+                        "role": "assistant",
+                        "content": "".join(round_content) or None,
+                        "tool_calls": normalized_calls,
+                    })
+                    for call in normalized_calls:
+                        name = call["function"]["name"]
+                        try:
+                            arguments = json.loads(call["function"]["arguments"])
+                            if (
+                                name != "execute_python"
+                                or not isinstance(arguments, dict)
+                                or not isinstance(arguments.get("code"), str)
+                            ):
+                                raise ValueError("Invalid Python tool request")
+                            code = arguments["code"]
+                            if not code.strip() or len(code) > 20_000:
+                                raise ValueError("Python code must contain 1–20,000 characters.")
+                            result = await asyncio.to_thread(
+                                execute_tool_code, conversation.user_id, conversation_id, code
+                            )
+                            tool_result = {
+                                "status": result["status"],
+                                "error": result["error"],
+                                "outputs": [
+                                    {
+                                        "type": output.get("output_type"),
+                                        "text": output.get("text")
+                                        or output.get("evalue")
+                                        or output.get("traceback")
+                                        or output.get("data", {}).get("text/plain")
+                                        or output.get("data", {}).get("text/markdown")
+                                        or output.get("data", {}).get("application/json")
+                                        or output.get("data", {}).get("application/vnd.plotly.v1+json")
+                                        or (
+                                            "[An image or rich display was produced; it is available in the execution cell.]"
+                                            if output.get("data")
+                                            else ""
+                                        ),
+                                    }
+                                    for output in result["outputs"]
+                                ],
+                            }
+                        except (ValueError, json.JSONDecodeError, PythonRuntimeUnavailable) as error:
+                            tool_result = {"status": "error", "error": str(error), "outputs": []}
+                        model_messages.append({
+                            "role": "tool",
+                            "tool_call_id": call["id"],
+                            "content": json.dumps(tool_result, ensure_ascii=False)[:20_000],
+                        })
             if not truncated and not content_parts:
-                failure_message = "The model finished without a final answer. Please try again or increase Max tokens."
+                if not failure_message:
+                    failure_message = "The model finished without a final answer. Please try again or increase Max tokens."
+                    yield f"event: error\ndata: {failure_message}\n\n"
                 assistant.status = "error"
-                yield f"event: error\ndata: {failure_message}\n\n"
-            elif not truncated:
+            elif not truncated and not provider_failed and not failure_message:
                 assistant.status = "complete"
         except asyncio.CancelledError:
             interrupted = True
-        except (httpx.HTTPError, Exception) as exc:
-            failure_message = "The model provider request failed. Check the API connection and try again."
-            yield f"event: error\ndata: {str(exc)[:2000]}\n\n"
+        except httpx.HTTPError as exc:
+            logger.exception("Model provider transport failed for %s", model)
+            failure_message = f"The model provider connection failed ({type(exc).__name__}). Check the API connection and try again."
+            yield f"event: error\ndata: {failure_message}\n\n"
+            assistant.status = "error"
+        except Exception as exc:
+            logger.exception("Unexpected model generation failure for %s", model)
+            failure_message = f"Model generation failed ({type(exc).__name__}). Check the backend logs and try again."
+            yield f"event: error\ndata: {failure_message}\n\n"
             assistant.status = "error"
         finally:
             assistant.content = "".join(content_parts)
