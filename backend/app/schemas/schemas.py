@@ -119,6 +119,66 @@ class SystemModelAdminResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+MAX_SHARED_SKILL_CONTENT_CHARS = 40_000
+
+
+class SharedSkillCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=400)
+    content: str = Field(min_length=1, max_length=MAX_SHARED_SKILL_CONTENT_CHARS)
+    enabled: bool = True
+
+    @field_validator("name", "content")
+    @classmethod
+    def trim_required_strings(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("This field cannot be blank")
+        return trimmed
+
+    @field_validator("description")
+    @classmethod
+    def trim_description(cls, value: str) -> str:
+        return value.strip()
+
+
+class SharedSkillUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=400)
+    content: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_SHARED_SKILL_CONTENT_CHARS,
+    )
+    enabled: bool | None = None
+
+    @field_validator("name", "content")
+    @classmethod
+    def trim_optional_required_strings(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("This field cannot be blank")
+        return trimmed
+
+    @field_validator("description")
+    @classmethod
+    def trim_optional_description(cls, value: str | None) -> str | None:
+        return value.strip() if value is not None else None
+
+
+class SharedSkillResponse(BaseModel):
+    id: int
+    name: str
+    description: str
+    content: str
+    enabled: bool
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
 class ConversationCreate(BaseModel):
     title: str = "New conversation"
     model: str | None = Field(default=None, min_length=1, max_length=200)

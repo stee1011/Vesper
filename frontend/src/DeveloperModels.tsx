@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { Check, Edit3, Plus, Trash2, X } from 'lucide-react'
+import { BookOpen, Check, Edit3, Plus, Server, Trash2, X } from 'lucide-react'
+import DeveloperSkills from './DeveloperSkills.tsx'
 
 type RegisteredModel = {
   id: number
@@ -58,6 +59,7 @@ export default function DeveloperModels({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [activeSection, setActiveSection] = useState<'models' | 'skills'>('models')
 
   async function loadModels() {
     const response = await request('/developer/models', token)
@@ -163,12 +165,22 @@ export default function DeveloperModels({
       >
         <div className="modal-header">
           <div>
-            <h2 id="developer-title">Developer · Model registry</h2>
-            <p>Register OpenAI-compatible chat-completions models for Vesper.</p>
+            <h2 id="developer-title">Developer options</h2>
+            <p>Manage models and shared AI skills for Vesper.</p>
           </div>
           <button type="button" onClick={onClose} aria-label="Close developer page"><X size={18} /></button>
         </div>
 
+        <nav className="developer-tabs" aria-label="Developer options">
+          <button type="button" aria-pressed={activeSection === 'models'} onClick={() => setActiveSection('models')}>
+            <Server size={15} />Models
+          </button>
+          <button type="button" aria-pressed={activeSection === 'skills'} onClick={() => setActiveSection('skills')}>
+            <BookOpen size={15} />Shared skills
+          </button>
+        </nav>
+
+        {activeSection === 'models' && <>
         <form className="developer-model-form" onSubmit={event => void saveModel(event)}>
           <p className="developer-model-security-note">Provider keys are encrypted at rest and never shown after saving.</p>
           <div className="developer-form-grid">
@@ -230,6 +242,8 @@ export default function DeveloperModels({
               </article>
             ))}
         </div>
+        </>}
+        {activeSection === 'skills' && <DeveloperSkills token={token} />}
       </section>
     </div>
   )

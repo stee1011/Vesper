@@ -26,7 +26,7 @@ type Conversation = { id: number; user_id: number; title: string; model: string;
 type ImageAttachment = { id?: number; name: string; media_type: string; data_url: string }
 type PendingImage = { id: string; file: File; previewUrl: string }
 type PendingDocument = { id: string; file: File }
-type Message = { id: number; role: 'user' | 'assistant'; content: string; reasoning_content: string; status: string; created_at: string; attachments?: ImageAttachment[] }
+type Message = { id: number; role: 'user' | 'assistant'; content: string; reasoning_content: string; status: string; created_at: string; activity?: string; attachments?: ImageAttachment[] }
 type PythonOutput = { output_type: string; name?: string; text?: string; data?: Record<string, unknown>; ename?: string; evalue?: string; traceback?: string[] }
 type PythonExecution = { id: string; code: string; source: string; status: string; outputs: PythonOutput[]; error: string; created_at: string }
 type BrowserAction = { id: string; message_id: number; action: string; status: string; url: string; title: string; text: string; error: string; screenshot: string; pdf: string; created_at: string }
@@ -583,16 +583,17 @@ function groupConversations(items: Conversation[]) {
 function MessageView({ message, canManage, onCopy, onEdit, onDelete }: { message: Message; canManage: boolean; onCopy: () => void; onEdit: () => void; onDelete: () => void }) {
   const [thinkingOpen, setThinkingOpen] = useState(false)
   const [feedback, setFeedback] = useState<'up' | 'down' | null>(null)
+  const isWorking = message.role === 'assistant' && ['connecting', 'streaming'].includes(message.status)
   return (
     <article className={`message ${message.role}`}>
-      {message.role === 'assistant' && ['connecting', 'streaming'].includes(message.status) && !message.reasoning_content && (
+      {isWorking && (
         <div className="assistant-busy" role="status" aria-live="polite">
-          <span>{message.status === 'connecting' ? 'Reaching out' : 'Thinking'}</span><i /><i /><i />
+          <span>{message.activity || (message.status === 'connecting' ? 'Connecting' : 'Thinking')}</span><i /><i /><i />
         </div>
       )}
       {message.role === 'assistant' && message.reasoning_content && (
         <div className={`thinking ${message.status === 'streaming' ? 'is-live' : ''}`}>
-          <button onClick={() => setThinkingOpen(v => !v)}><span>{message.status === 'streaming' ? 'Thinking…' : 'Model thinking'}</span>{thinkingOpen ? <ChevronDown size={16} /> : <ChevronLeft size={16} />}</button>
+          <button onClick={() => setThinkingOpen(v => !v)}><span>{message.status === 'streaming' ? 'Model-provided reasoning · live' : 'Model-provided reasoning'}</span>{thinkingOpen ? <ChevronDown size={16} /> : <ChevronLeft size={16} />}</button>
           {thinkingOpen && <div className="thinking-text">{message.reasoning_content}</div>}
         </div>
       )}
@@ -1169,7 +1170,7 @@ function App() {
       const now = new Date().toISOString()
       const userMessageId = temporaryMessageId.current--
       assistantId = temporaryMessageId.current--
-      const assistant: Message = { id: assistantId, role: 'assistant', content: '', reasoning_content: '', status: 'connecting', created_at: now }
+      const assistant: Message = { id: assistantId, role: 'assistant', content: '', reasoning_content: '', status: 'connecting', activity: 'Connecting', created_at: now }
       setMessages(current => [...current,
         { id: userMessageId, role: 'user', content, attachments, status: 'complete', reasoning_content: '', created_at: now },
         assistant,
@@ -1211,7 +1212,10 @@ function App() {
             setMessages(v => v.map(m => m.id === assistant.id ? { ...m, content: m.content + text, status: 'streaming' } : m))
           } else if (event === 'reasoning') {
             const text = JSON.parse(data).text
-            setMessages(v => v.map(m => m.id === assistant.id ? { ...m, reasoning_content: m.reasoning_content + text, status: 'streaming' } : m))
+            setMessages(v => v.map(m => m.id === assistant.id ? { ...m, reasoning_content: m.reasoning_content + text, activity: 'Reasoning', status: 'streaming' } : m))
+          } else if (event === 'activity') {
+            const update = JSON.parse(data) as { label: string }
+            setMessages(v => v.map(m => m.id === assistant.id ? { ...m, activity: update.label, status: 'streaming' } : m))
           } else if (event === 'browser_action') {
             const action = JSON.parse(data) as BrowserAction
             setBrowserActions(current => current.some(item => item.id === action.id)
@@ -1246,7 +1250,7 @@ function App() {
       }
     } finally {
       if (assistantId !== null) {
-        setMessages(v => v.map(m => m.id === assistantId ? { ...m, status: failureMessage ? 'error' : completed ? 'complete' : 'interrupted' } : m))
+        setMessages(v => v.map(m => m.id === assistantId ? { ...m, activity: '', status: failureMessage ? 'error' : completed ? 'complete' : 'interrupted' } : m))
         if (id !== null) {
           api(`/conversations/${id}/messages`, token).then(r => r.ok ? r.json() : null).then(v => v && setMessages(v))
           api(`/conversations/${id}/documents`, token).then(r => r.ok ? r.json() : null).then(v => v && setDocumentAssets(v))

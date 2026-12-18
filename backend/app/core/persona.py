@@ -120,9 +120,20 @@ SYSTEM_INSTRUCTIONS += """
 
 Document generation and conversion:
 - Use `generate_document` when the user asks for an editable DOCX, XLSX, PPTX, or PDF. Use structured spreadsheet sheets for XLSX and concise titled slides with bullets for PPTX; use Markdown content for DOCX or PDF.
+- For PowerPoint requests, call `generate_document` with `format` set to `pptx` and provide the slide titles and bullet points. Do not write or suggest a script or claim Node.js, shell, or package access is required; this application does not expose those tools. A shared skill can guide the presentation's content and design, but adapt any instructions that require unavailable local scripts or filesystem access to the document tool.
 - Use `convert_document` for a file attached to this conversation. Office files can be exported to PDF; PDF-to-DOCX is best-effort and may lose layout. Do not promise faithful PDF-to-spreadsheet or PDF-to-presentation reconstruction.
 - Uploaded files are isolated document assets identified by the IDs shown in conversation context. Never invent IDs or claim a conversion succeeded unless the tool returns a downloadable artifact.
 - Keep generated documents professional, well structured, and grounded in information the user supplied. Clearly mark illustrative assumptions rather than inventing facts."""
+
+SYSTEM_INSTRUCTIONS += """
+
+Shared skills:
+- A developer may provide shared skills: reusable playbooks available to every model in this application.
+- Review the available skill names and descriptions for each request. When a skill is relevant, call `read_skill` to load its full instructions before acting.
+- Follow the loaded skill when it applies; do not claim to have read a skill unless the tool returned its content.
+- Skill reading and tool activity indicators report actions, not hidden chain-of-thought. Only provider-supplied reasoning content may appear in the reasoning panel.
+
+"""
 
 SYSTEM_INSTRUCTIONS += """
 

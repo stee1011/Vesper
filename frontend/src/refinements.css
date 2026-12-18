@@ -448,6 +448,31 @@
   font-size: 17px;
 }
 
+.developer-tabs {
+  display: flex;
+  gap: 8px;
+  margin: 18px 0 14px;
+  border-bottom: 1px solid #e3e6e0;
+}
+
+.developer-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: #737b75;
+  font: inherit;
+  font-size: 13px;
+}
+
+.developer-tabs button[aria-pressed="true"] {
+  border-bottom-color: #668b79;
+  color: #303632;
+}
+
 .developer-model-form label {
   display: flex;
   flex-direction: column;
@@ -476,7 +501,8 @@
 }
 
 .developer-model-form input:not([type="checkbox"]),
-.developer-model-form select {
+.developer-model-form select,
+.developer-model-form textarea {
   min-width: 0;
   height: 40px;
   border: 1px solid #dde1da;
@@ -485,6 +511,38 @@
   padding: 0 10px;
   color: #303632;
   font: inherit;
+}
+
+.developer-model-form textarea {
+  height: auto;
+  min-height: 180px;
+  padding: 10px;
+  resize: vertical;
+  font-family: "Roboto Mono", monospace;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.developer-skill-row details {
+  margin-top: 5px;
+}
+
+.developer-skill-row summary {
+  color: #668b79;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.developer-skill-row pre {
+  max-height: 220px;
+  overflow: auto;
+  margin: 8px 0 0;
+  padding: 10px;
+  border-radius: 6px;
+  background: #eef0eb;
+  color: #303632;
+  font: 11px/1.5 "Roboto Mono", monospace;
+  white-space: pre-wrap;
 }
 
 .developer-form-options {
@@ -580,6 +638,11 @@
   background: #e4e8e1;
 }
 
+.developer-skill-row .developer-model-actions button:nth-child(2) {
+  min-width: 40px;
+  font-size: 11px;
+}
+
 .developer-error,
 .developer-notice {
   padding: 9px 10px;
@@ -610,6 +673,11 @@
   .developer-form-grid {
     grid-template-columns: 1fr;
     gap: 0;
+  }
+
+  .developer-tabs button {
+    flex: 1;
+    justify-content: center;
   }
 }
 
@@ -2576,6 +2644,7 @@ html[data-theme="dark"] .settings-modal select,
 html[data-theme="dark"] .settings-modal input:not([type="range"]),
 html[data-theme="dark"] .developer-model-form input:not([type="checkbox"]),
 html[data-theme="dark"] .developer-model-form select,
+html[data-theme="dark"] .developer-model-form textarea,
 html[data-theme="dark"] .premium-unlock-form input {
   background: #302b27;
   color: var(--chat-text);
@@ -2641,6 +2710,19 @@ html[data-theme="dark"] .auth-card input {
 
 html[data-theme="dark"] .developer-model-row {
   border-color: var(--chat-line);
+}
+
+html[data-theme="dark"] .developer-tabs {
+  border-color: var(--chat-line);
+}
+
+html[data-theme="dark"] .developer-tabs button[aria-pressed="true"] {
+  color: var(--chat-text);
+}
+
+html[data-theme="dark"] .developer-skill-row pre {
+  background: #302b27;
+  color: var(--chat-text);
 }
 
 html[data-theme="dark"] .model-picker-trigger.is-premium,

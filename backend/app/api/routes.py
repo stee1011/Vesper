@@ -31,6 +31,7 @@ from ..models.database import (
     UserSettings,
     PremiumEntitlement,
     SystemModel,
+    SharedSkill,
 )
 from .python_routes import execute_tool_code
 from .browser_routes import record_browser_action
@@ -466,8 +467,27 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
     recent_image_ids = set(sorted(recent_image_ids)[-8:])
     image_input_supported = supports_images(db, model)
     registered_model = get_registered_model(db, model)
+    shared_skills = db.scalars(
+        select(SharedSkill)
+        .where(SharedSkill.enabled.is_(True))
+        .order_by(SharedSkill.name.asc())
+    ).all()
+    shared_skills_by_id = {skill.id: skill for skill in shared_skills}
     force_browser_tool = _should_force_browser_tool(payload.content, payload.browser_mode)
     model_messages = [{"role": "system", "content": SYSTEM_INSTRUCTIONS}]
+    if shared_skills:
+        skill_catalog = "\n".join(
+            f"- skill_id: {skill.id}; name: {skill.name}; description: {skill.description or 'No description provided.'}"
+            for skill in shared_skills
+        )
+        model_messages.append({
+            "role": "system",
+            "content": (
+                "Available developer-managed shared skills. These reusable playbooks are available to every model. "
+                "Call read_skill with the exact skill_id to load a relevant skill before applying it:\n"
+                f"{skill_catalog}"
+            ),
+        })
     unattached_documents = db.scalars(
         select(DocumentAsset).where(
             DocumentAsset.conversation_id == conversation_id,
@@ -692,6 +712,19 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                     },
                 },
             }
+            read_skill_tool = {
+                "type": "function",
+                "function": {
+                    "name": "read_skill",
+                    "description": "Load the full instructions for a relevant developer-managed shared skill. Use only a skill_id from the available shared skill catalog; do not claim a skill was read until this tool returns its contents.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"skill_id": {"type": "integer"}},
+                        "required": ["skill_id"],
+                        "additionalProperties": False,
+                    },
+                },
+            }
             request_base = {
                 "model": model,
                 "temperature": settings_row.temperature if settings_row else 1,
@@ -704,6 +737,7 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                     document_generate_tool,
                     document_convert_tool,
                     geospatial_tool,
+                    *([read_skill_tool] if shared_skills else []),
                 ],
                 "tool_choice": "auto",
             }
@@ -728,6 +762,8 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                         available_tools.extend([document_generate_tool, document_convert_tool])
                     if gis_action_count < MAX_GIS_ACTIONS_PER_RESPONSE:
                         available_tools.append(geospatial_tool)
+                    if shared_skills:
+                        available_tools.append(read_skill_tool)
                     request_body = {
                         **request_base,
                         "tools": available_tools,
@@ -741,6 +777,7 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                     tool_calls: dict[int, dict[str, Any]] = {}
                     round_content: list[str] = []
                     finish_reason = ""
+                    last_activity_label = ""
                     async with client.stream(
                         "POST",
                         registered_model.api_url if registered_model else settings.nvidia_api_url,
@@ -779,10 +816,35 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                             content = delta.get("content")
                             if reasoning:
                                 reasoning_parts.append(reasoning)
+                                if last_activity_label != "Reasoning":
+                                    last_activity_label = "Reasoning"
+                                    yield (
+                                        "event: activity\ndata: "
+                                        f"{json.dumps({'label': last_activity_label, 'phase': 'working'})}\n\n"
+                                    )
                                 yield f"event: reasoning\ndata: {json.dumps({'text': reasoning})}\n\n"
                             if content:
                                 round_content.append(content)
                                 content_parts.append(content)
+                                visible_content = "".join(round_content)
+                                if any(marker in visible_content for marker in ("```vesper-graph", "```graph", "```plot")):
+                                    activity_label = "Drawing an interactive graph"
+                                elif any(marker in visible_content for marker in (
+                                    "```vesper-drawing",
+                                    "```drawing",
+                                    "```illustration",
+                                    "```mermaid",
+                                    "```flowchart",
+                                )):
+                                    activity_label = "Drawing a diagram"
+                                else:
+                                    activity_label = "Writing a response"
+                                if last_activity_label != activity_label:
+                                    last_activity_label = activity_label
+                                    yield (
+                                        "event: activity\ndata: "
+                                        f"{json.dumps({'label': last_activity_label, 'phase': 'working'})}\n\n"
+                                    )
                                 yield f"event: content\ndata: {json.dumps({'text': content})}\n\n"
                             for item in delta.get("tool_calls", []):
                                 index = item.get("index", 0)
@@ -818,10 +880,31 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                             arguments = json.loads(call["function"]["arguments"])
                             if not isinstance(arguments, dict):
                                 raise ValueError("Tool arguments must be a JSON object.")
-                            if name == "execute_python" and isinstance(arguments.get("code"), str):
+                            if name == "read_skill":
+                                skill_id = arguments.get("skill_id")
+                                if isinstance(skill_id, bool) or not isinstance(skill_id, int):
+                                    raise ValueError("Reading a shared skill requires its integer skill_id.")
+                                skill = shared_skills_by_id.get(skill_id)
+                                if skill is None:
+                                    raise ValueError("That shared skill is unavailable or disabled.")
+                                yield (
+                                    "event: activity\ndata: "
+                                    f"{json.dumps({'label': f'Reading skill: {skill.name}', 'phase': 'working'})}\n\n"
+                                )
+                                tool_result = {
+                                    "status": "loaded",
+                                    "skill_id": skill.id,
+                                    "name": skill.name,
+                                    "instructions": skill.content,
+                                }
+                            elif name == "execute_python" and isinstance(arguments.get("code"), str):
                                 code = arguments["code"]
                                 if not code.strip() or len(code) > 20_000:
                                     raise ValueError("Python code must contain 1–20,000 characters.")
+                                yield (
+                                    "event: activity\ndata: "
+                                    f"{json.dumps({'label': 'Running Python code', 'phase': 'working'})}\n\n"
+                                )
                                 result = await asyncio.to_thread(
                                     execute_tool_code, conversation.user_id, conversation_id, code
                                 )
@@ -863,6 +946,10 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                                     raise ValueError("Browser action arguments must be strings.")
                                 if action == "fill" and "text" not in arguments:
                                     raise ValueError("Text is required to fill a form field.")
+                                yield (
+                                    "event: activity\ndata: "
+                                    f"{json.dumps({'label': 'Browsing the requested page', 'phase': 'working'})}\n\n"
+                                )
                                 try:
                                     result = await asyncio.to_thread(
                                         browser_manager.execute,
@@ -904,6 +991,15 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                                 if document_action_count > MAX_DOCUMENT_ACTIONS_PER_RESPONSE:
                                     raise ValueError("Document action limit reached for this response.")
                                 action = "generate" if name == "generate_document" else "convert"
+                                activity_label = (
+                                    "Creating a document with LibreOffice"
+                                    if action == "generate"
+                                    else "Converting a document with LibreOffice"
+                                )
+                                yield (
+                                    "event: activity\ndata: "
+                                    f"{json.dumps({'label': activity_label, 'phase': 'working'})}\n\n"
+                                )
                                 yield (
                                     "event: document_status\ndata: "
                                     f"{json.dumps({'action': action, 'status': 'processing'}, ensure_ascii=False)}\n\n"
@@ -961,6 +1057,15 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                                     raise GISProcessingError("Choose the QGIS inspect or render action.")
                                 if not isinstance(document_id, str):
                                     raise GISProcessingError("QGIS actions require an uploaded geospatial document ID.")
+                                activity_label = (
+                                    "Reading geospatial data with QGIS"
+                                    if action == "inspect"
+                                    else "Drawing a map with QGIS"
+                                )
+                                yield (
+                                    "event: activity\ndata: "
+                                    f"{json.dumps({'label': activity_label, 'phase': 'working'})}\n\n"
+                                )
                                 yield (
                                     "event: document_status\ndata: "
                                     f"{json.dumps({'action': f'qgis_{action}', 'status': 'processing'}, ensure_ascii=False)}\n\n"
@@ -1017,11 +1122,18 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                             tool_result = {"status": "error", "error": str(error), "outputs": []}
                         except BrowserRuntimeUnavailable as error:
                             tool_result = {"status": "error", "error": str(error), "outputs": []}
+                        tool_content = json.dumps(tool_result, ensure_ascii=False)
+                        if name != "read_skill":
+                            tool_content = tool_content[:20_000]
                         model_messages.append({
                             "role": "tool",
                             "tool_call_id": call["id"],
-                            "content": json.dumps(tool_result, ensure_ascii=False)[:20_000],
+                            "content": tool_content,
                         })
+                        yield (
+                            "event: activity\ndata: "
+                            f"{json.dumps({'label': 'Thinking', 'phase': 'working'})}\n\n"
+                        )
             if not truncated and not content_parts:
                 if not failure_message:
                     failure_message = "The model finished without a final answer. Please try again or increase Max tokens."

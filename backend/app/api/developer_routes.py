@@ -1,12 +1,19 @@
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..core.model_registry import encrypt_api_key, get_registered_model, is_developer
 from ..core.dependencies import get_current_user
-from ..models.database import Conversation, SystemModel, User, UserSettings, get_db
-from ..schemas.schemas import SystemModelAdminResponse, SystemModelCreate, SystemModelUpdate
+from ..models.database import Conversation, SharedSkill, SystemModel, User, UserSettings, get_db
+from ..schemas.schemas import (
+    SharedSkillCreate,
+    SharedSkillResponse,
+    SharedSkillUpdate,
+    SystemModelAdminResponse,
+    SystemModelCreate,
+    SystemModelUpdate,
+)
 from ..core.config import settings
 
 router = APIRouter()
@@ -134,5 +141,89 @@ def delete_registered_model(
             detail="This model is used by existing conversations; change those conversations before deleting it",
         )
     db.delete(model)
+    db.commit()
+    return {"status": "ok"}
+
+
+@router.get("/developer/skills", response_model=list[SharedSkillResponse])
+def list_shared_skills(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    _require_developer(user)
+    return db.scalars(select(SharedSkill).order_by(SharedSkill.name.asc())).all()
+
+
+@router.post(
+    "/developer/skills",
+    response_model=SharedSkillResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_shared_skill(
+    payload: SharedSkillCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    _require_developer(user)
+    duplicate = db.scalar(
+        select(SharedSkill.id).where(func.lower(SharedSkill.name) == payload.name.lower())
+    )
+    if duplicate is not None:
+        raise HTTPException(status_code=409, detail="A shared skill with that name already exists")
+    skill = SharedSkill(**payload.model_dump())
+    db.add(skill)
+    try:
+        db.commit()
+    except IntegrityError as error:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="A shared skill with that name already exists") from error
+    db.refresh(skill)
+    return skill
+
+
+@router.patch("/developer/skills/{skill_id}", response_model=SharedSkillResponse)
+def update_shared_skill(
+    skill_id: int,
+    payload: SharedSkillUpdate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    _require_developer(user)
+    skill = db.get(SharedSkill, skill_id)
+    if not skill:
+        raise HTTPException(status_code=404, detail="Shared skill not found")
+    updates = payload.model_dump(exclude_unset=True)
+    if updates.get("name") is not None:
+        duplicate = db.scalar(
+            select(SharedSkill.id).where(
+                func.lower(SharedSkill.name) == updates["name"].lower(),
+                SharedSkill.id != skill_id,
+            )
+        )
+        if duplicate is not None:
+            raise HTTPException(status_code=409, detail="A shared skill with that name already exists")
+    for field, value in updates.items():
+        if value is not None:
+            setattr(skill, field, value)
+    try:
+        db.commit()
+    except IntegrityError as error:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="A shared skill with that name already exists") from error
+    db.refresh(skill)
+    return skill
+
+
+@router.delete("/developer/skills/{skill_id}")
+def delete_shared_skill(
+    skill_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    _require_developer(user)
+    skill = db.get(SharedSkill, skill_id)
+    if not skill:
+        raise HTTPException(status_code=404, detail="Shared skill not found")
+    db.delete(skill)
     db.commit()
     return {"status": "ok"}
