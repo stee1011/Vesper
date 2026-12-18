@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/svg+xml" href="/vesper-logo.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Vesper by 101</title>
     <style>
@@ -38,14 +38,10 @@
       .preloader-mark {
         display: grid;
         place-items: center;
-        width: 54px;
-        height: 54px;
+        width: 62px;
+        height: 62px;
         margin: 0 auto 18px;
-        border-radius: 15px;
-        color: #89644c;
-        background: #fffefa;
-        box-shadow: -5px 6px 12px rgba(62,43,30,.16), 5px -5px 12px rgba(255,255,255,.96);
-        font: 700 26px/1 Georgia, serif;
+        object-fit: contain;
       }
       .preloader-title {
         margin: 0;
@@ -95,7 +91,7 @@
   <body>
     <div class="app-preloader" id="app-preloader" role="status" aria-live="polite">
       <div class="preloader-card">
-        <div class="preloader-mark" aria-hidden="true">V</div>
+        <img class="preloader-mark" src="/vesper-logo.svg" alt="" />
         <h1 class="preloader-title">Vesper<span>by 101</span></h1>
         <div class="preloader-track" aria-hidden="true"><span></span></div>
         <p class="preloader-caption">Preparing your workspace</p>

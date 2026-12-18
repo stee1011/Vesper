@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
-import { Check, ChevronDown, ChevronLeft, Code2, Copy, Crown, Download, Edit3, ExternalLink, FileText, Globe2, Image as ImageIcon, LockKeyhole, LogOut, Menu, MessageSquare, Mic, MoreHorizontal, Paperclip, Plus, RotateCcw, Search, Send, Settings, ShieldCheck, Sparkles, Square, ThumbsDown, ThumbsUp, Trash2, Upload, UserRound, Video, X } from 'lucide-react'
+import { ArrowRight, Check, ChevronDown, ChevronLeft, Code2, Copy, Crown, Download, Edit3, ExternalLink, FileText, Globe2, Image as ImageIcon, LockKeyhole, LogOut, Menu, MessageSquare, Mic, MoreHorizontal, Paperclip, Plus, RotateCcw, Search, Send, Settings, ShieldCheck, Sparkles, Square, ThumbsDown, ThumbsUp, Trash2, Upload, UserRound, Video, X } from 'lucide-react'
 import hljs from 'highlight.js/lib/core'
 import bash from 'highlight.js/lib/languages/bash'
 import css from 'highlight.js/lib/languages/css'
@@ -120,6 +120,10 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
       </pre>
     </div>
   )
+}
+
+function VesperLogo({ className = '' }: { className?: string }) {
+  return <img className={`vesper-logo ${className}`.trim()} src="/vesper-logo.svg" alt="" aria-hidden="true" />
 }
 
 function HtmlPreview({ html, title }: { html: string; title: string }) {
@@ -469,10 +473,13 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, user: User) => void })
   const [mode, setMode] = useState<'login' | 'register'>('login')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [loginOpen, setLoginOpen] = useState(false)
   const [typedStory, setTypedStory] = useState('')
   const backgroundVideo = useRef<HTMLVideoElement>(null)
+  const heroRef = useRef<HTMLElement>(null)
+  const loginDialogRef = useRef<HTMLDialogElement>(null)
   const [prefersReducedMotion] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches)
-  const [introFinished, setIntroFinished] = useState(prefersReducedMotion)
+  const [introFinished, setIntroFinished] = useState(true)
 
   useEffect(() => {
     if (prefersReducedMotion) {
@@ -490,6 +497,67 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, user: User) => void })
 
     return () => window.clearInterval(timer)
   }, [prefersReducedMotion])
+
+  useEffect(() => {
+    const hero = heroRef.current
+    if (!hero || prefersReducedMotion) return
+
+    let frame = 0
+    const updateHeroProgress = () => {
+      window.cancelAnimationFrame(frame)
+      frame = window.requestAnimationFrame(() => {
+        const distance = Math.max(0, -hero.getBoundingClientRect().top)
+        const progress = Math.min(1, distance / (hero.offsetHeight * 0.72))
+        hero.style.setProperty('--hero-exit-progress', progress.toFixed(3))
+        hero.style.setProperty('--hero-exit-offset', `${-24 * progress}px`)
+        hero.style.setProperty('--hero-exit-scale', `${1 - progress * 0.025}`)
+        hero.style.setProperty('--hero-art-offset', `${18 * progress}px`)
+        hero.style.setProperty('--hero-art-turn', `${32 * progress}deg`)
+        hero.style.setProperty('--hero-border-hue', `${48 * progress}deg`)
+      })
+    }
+
+    window.addEventListener('scroll', updateHeroProgress, { passive: true })
+    window.addEventListener('resize', updateHeroProgress)
+    updateHeroProgress()
+    return () => {
+      window.cancelAnimationFrame(frame)
+      window.removeEventListener('scroll', updateHeroProgress)
+      window.removeEventListener('resize', updateHeroProgress)
+    }
+  }, [prefersReducedMotion])
+
+  useEffect(() => {
+    const sections = Array.from(document.querySelectorAll<HTMLElement>('.landing-reveal'))
+    if (prefersReducedMotion || !('IntersectionObserver' in window)) {
+      sections.forEach(section => section.classList.add('is-visible'))
+      return
+    }
+
+    const observer = new IntersectionObserver(entries => {
+      entries.forEach(entry => {
+        if (entry.isIntersecting) {
+          entry.target.classList.add('is-visible')
+          observer.unobserve(entry.target)
+        }
+      })
+    }, { threshold: 0.14, rootMargin: '0px 0px -5% 0px' })
+    sections.forEach(section => observer.observe(section))
+    return () => observer.disconnect()
+  }, [prefersReducedMotion])
+
+  useEffect(() => {
+    const dialog = loginDialogRef.current
+    if (!dialog) return
+    if (loginOpen && !dialog.open) dialog.showModal()
+    else if (!loginOpen && dialog.open) dialog.close()
+  }, [loginOpen])
+
+  function openLogin(nextMode: 'login' | 'register' = 'login') {
+    setMode(nextMode)
+    setError('')
+    setLoginOpen(true)
+  }
 
   function finishVideoIntro() {
     setIntroFinished(true)
@@ -525,43 +593,176 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, user: User) => void })
   }
 
   return (
-    <main className="auth-shell">
-      <video
-        ref={backgroundVideo}
-        className="auth-background-video"
-        autoPlay={!prefersReducedMotion}
-        loop={introFinished}
-        muted
-        playsInline
-        onEnded={finishVideoIntro}
-        onError={() => setIntroFinished(true)}
-        aria-hidden="true"
-      >
-        <source src="/video/vesper-background.mp4" type="video/mp4" />
-      </video>
-      <div className="auth-video-scrim" aria-hidden="true" />
-      <section className={`auth-brand intro-panel ${introFinished ? 'is-visible' : ''}`}>
-        <div className="brand-mark">V</div>
-        <h1>Vesper</h1>
-        <p className="auth-story" aria-label={authStory}>
-          <span aria-hidden="true">{typedStory}</span>
-          <span className="typing-caret" aria-hidden="true" />
-        </p>
-        <p className="auth-tagline">A considered workspace for ideas, code, and research.</p>
-        <p className="developer-credit"><strong>Stee1011</strong><span>Data Scientist · Computer Security Enthusiast</span></p>
-      </section>
-      <form className={`auth-card intro-panel ${introFinished ? 'is-visible' : ''}`} onSubmit={submit}>
-        <div className="auth-tabs">
-          <button type="button" className={mode === 'login' ? 'active' : ''} onClick={() => setMode('login')}>Sign in</button>
-          <button type="button" className={mode === 'register' ? 'active' : ''} onClick={() => setMode('register')}>Create account</button>
+    <main className="landing-page">
+      <header className="landing-nav">
+        <a className="landing-wordmark" href="#home" aria-label="Vesper by 101 home">
+          <VesperLogo className="landing-logo" /><span>Vesper<small>by 101</small></span>
+        </a>
+        <nav className="landing-nav-links" aria-label="Homepage">
+          <a href="#capabilities">What Vesper does</a>
+          <a href="#how-it-works">How it works</a>
+          <a href="#models">AI models</a>
+        </nav>
+        <button className="landing-signin" type="button" onClick={() => openLogin()}>Sign in <ArrowRight size={15} /></button>
+      </header>
+
+      <section className="auth-shell landing-hero" id="home" ref={heroRef}>
+        <video
+          ref={backgroundVideo}
+          className="auth-background-video"
+          autoPlay={!prefersReducedMotion}
+          loop={introFinished}
+          muted
+          playsInline
+          onEnded={finishVideoIntro}
+          onError={() => setIntroFinished(true)}
+          aria-hidden="true"
+        >
+          <source src="/video/vesper-background.mp4" type="video/mp4" />
+        </video>
+        <div className="auth-video-scrim" aria-hidden="true" />
+        <div className="landing-hero-content">
+          <div className="landing-spectrum-frame">
+            <section className="auth-brand landing-spectrum-content" aria-labelledby="landing-hero-title">
+              <p className="landing-eyebrow"><Sparkles size={14} /> A thoughtful AI workspace by 101</p>
+              <h1 id="landing-hero-title">Think clearly.<br />Make something real.</h1>
+              <p className="auth-story" aria-label={authStory}>
+                <span aria-hidden="true">{typedStory}</span>
+                <span className="typing-caret" aria-hidden="true" />
+              </p>
+              <p className="auth-tagline">Bring conversation, research, documents, and code together in one considered workspace.</p>
+              <p className="developer-credit"><strong>Built by Stee1011</strong><span>Independent work by 101</span></p>
+              <div className="landing-hero-actions">
+                <a className="landing-hero-primary" href="#capabilities">Explore Vesper <ChevronDown size={16} /></a>
+                <button className="landing-hero-secondary" type="button" onClick={() => openLogin('register')}>Create account <ArrowRight size={15} /></button>
+              </div>
+            </section>
+          </div>
+
+          <div className="landing-hero-artwork" aria-hidden="true">
+            <div className="landing-orbit-system">
+              <span className="landing-orbit-ring landing-orbit-ring-outer" />
+              <span className="landing-orbit-ring landing-orbit-ring-inner" />
+              <VesperLogo className="hero-orbit-logo" />
+              <span className="landing-orbit-spark landing-orbit-spark-one" />
+              <span className="landing-orbit-spark landing-orbit-spark-two" />
+            </div>
+            <div className="landing-artifact-chip landing-artifact-chip-python"><Code2 size={15} /><span>Python workspace</span></div>
+            <div className="landing-artifact-chip landing-artifact-chip-research"><Globe2 size={15} /><span>Research</span></div>
+            <div className="landing-artifact-chip landing-artifact-chip-create"><FileText size={15} /><span>Make something</span></div>
+          </div>
         </div>
-        {mode === 'register' && <label>Username<input name="username" minLength={2} required /></label>}
-        <label>Email<input name="email" type="email" required /></label>
-        <label>Password<input name="password" type="password" minLength={8} required /></label>
-        {mode === 'register' && <label>Confirm password<input name="confirm_password" type="password" minLength={8} required /></label>}
-        {error && <div className={error.includes('created') ? 'auth-note' : 'auth-error'}>{error}</div>}
-        <button className="primary-button" disabled={busy}>{busy ? 'Working…' : mode === 'login' ? 'Enter Vesper' : 'Create account'}</button>
-      </form>
+        <a className="landing-scroll-cue" href="#capabilities"><span>Scroll to explore</span><ChevronDown size={16} /></a>
+      </section>
+
+      <section className="landing-section landing-intro landing-reveal" id="capabilities">
+        <div className="landing-section-heading">
+          <p className="landing-eyebrow">More than a conversation</p>
+          <h2>One place to move an idea forward.</h2>
+          <p>Vesper brings a capable assistant and practical tools into the same workspace—so you can explore a question, work through it, and keep what you make.</p>
+        </div>
+        <div className="landing-capability-grid">
+          <article className="landing-capability-card">
+            <span className="landing-icon"><Sparkles size={19} /></span>
+            <h3>Think with AI</h3>
+            <p>Explore questions, refine ideas, and work through complex topics with the model that fits your task.</p>
+          </article>
+          <article className="landing-capability-card">
+            <span className="landing-icon"><FileText size={19} /></span>
+            <h3>Create useful work</h3>
+            <p>Draft and transform documents, then review the generated files and keep them close to the conversation.</p>
+          </article>
+          <article className="landing-capability-card">
+            <span className="landing-icon"><Code2 size={19} /></span>
+            <h3>Analyze and build</h3>
+            <p>Use a persistent Python workspace for calculations, data exploration, charts, and reproducible notebooks.</p>
+          </article>
+          <article className="landing-capability-card">
+            <span className="landing-icon"><Globe2 size={19} /></span>
+            <h3>Research with context</h3>
+            <p>Use browser-assisted research on public websites and bring useful findings back into your work.</p>
+          </article>
+        </div>
+        <p className="landing-capability-note"><ShieldCheck size={15} /> Python runs in an isolated offline workspace. Browser research is a separate tool.</p>
+      </section>
+
+      <section className="landing-process landing-reveal" id="how-it-works">
+        <div className="landing-process-copy">
+          <p className="landing-eyebrow">A workspace that follows your thinking</p>
+          <h2>From first question to finished result.</h2>
+          <p>Start in natural language. Vesper can use the tools available in your workspace, show the work it produces, and help you refine the result.</p>
+          <button type="button" className="landing-text-link" onClick={() => openLogin('register')}>Start with Vesper <ArrowRight size={16} /></button>
+        </div>
+        <ol className="landing-steps">
+          <li><span>01</span><div><h3>Ask</h3><p>Bring a question, a file, or a rough idea.</p></div></li>
+          <li><span>02</span><div><h3>Explore</h3><p>Choose an available model and use the right workspace tools.</p></div></li>
+          <li><span>03</span><div><h3>Make</h3><p>Review the response, code, chart, or document and carry it forward.</p></div></li>
+        </ol>
+      </section>
+
+      <section className="landing-section landing-models landing-reveal" id="models">
+        <div className="landing-section-heading">
+          <p className="landing-eyebrow">A wider model landscape</p>
+          <h2>Different teams. Different strengths.</h2>
+          <p>Vesper is the workspace; the underlying models are created by independent AI teams. The models available to you depend on this Vesper installation and its configuration.</p>
+        </div>
+        <div className="landing-provider-grid">
+          <article><span className="provider-mark">TM</span><div><h3>Thinking Machines Lab</h3><p>Inkling 2 Mini</p></div></article>
+          <article><span className="provider-mark">N</span><div><h3>NVIDIA</h3><p>Nemotron 3.5 Super VL</p></div></article>
+          <article><span className="provider-mark">M</span><div><h3>MiniMax</h3><p>MiniMax M3.1 Flash</p></div></article>
+          <article><span className="provider-mark">S</span><div><h3>StepFun</h3><p>Step 5 Preview</p></div></article>
+        </div>
+        <p className="landing-model-note">Model names and availability can change with server configuration. Vesper does not own or represent these model providers.</p>
+      </section>
+
+      <section className="landing-final-cta landing-reveal">
+        <span className="landing-icon"><Sparkles size={20} /></span>
+        <p className="landing-eyebrow">A little more room to think</p>
+        <h2>Make your next idea easier to begin.</h2>
+        <p>Sign in to your Vesper workspace and pick up where curiosity takes you.</p>
+        <button type="button" className="landing-signin landing-signin-light" onClick={() => openLogin()}>Enter Vesper <ArrowRight size={15} /></button>
+      </section>
+
+      <footer className="landing-footer">
+        <a className="landing-wordmark" href="#home"><VesperLogo className="landing-logo" /><span>Vesper<small>by 101</small></span></a>
+        <span>A considered workspace for ideas, code, and research.</span>
+        <a href="#home">Back to top ↑</a>
+      </footer>
+
+      <dialog
+        ref={loginDialogRef}
+        className="landing-login-dialog"
+        aria-labelledby="landing-login-title"
+        onClose={() => setLoginOpen(false)}
+        onKeyDown={event => {
+          if (event.key === 'Escape') setLoginOpen(false)
+        }}
+        onClick={event => {
+          if (event.target === event.currentTarget) setLoginOpen(false)
+        }}
+      >
+        <form id="home-login" className="auth-card" onSubmit={submit}>
+          <div className="landing-dialog-topline">
+            <span><VesperLogo className="landing-dialog-logo" /> Vesper by 101</span>
+            <button type="button" className="landing-dialog-close" aria-label="Close sign-in dialog" onClick={() => setLoginOpen(false)}><X size={18} /></button>
+          </div>
+          <div className="landing-form-heading">
+            <h2 id="landing-login-title">{mode === 'login' ? 'Sign in to your workspace' : 'Create your Vesper account'}</h2>
+            <small>{mode === 'login' ? 'Continue where your ideas left off.' : 'A considered workspace for your next idea.'}</small>
+          </div>
+          <div className="auth-tabs">
+            <button type="button" className={mode === 'login' ? 'active' : ''} onClick={() => setMode('login')}>Sign in</button>
+            <button type="button" className={mode === 'register' ? 'active' : ''} onClick={() => setMode('register')}>Create account</button>
+          </div>
+          {mode === 'register' && <label>Username<input name="username" minLength={2} autoComplete="username" required /></label>}
+          <label>Email<input name="email" type="email" autoComplete="email" required /></label>
+          <label>Password<input name="password" type="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'} minLength={8} required /></label>
+          {mode === 'register' && <label>Confirm password<input name="confirm_password" type="password" autoComplete="new-password" minLength={8} required /></label>}
+          {error && <div className={error.includes('created') ? 'auth-note' : 'auth-error'} role="alert">{error}</div>}
+          <button className="primary-button" disabled={busy}>{busy ? 'Working…' : mode === 'login' ? 'Enter Vesper' : 'Create account'}</button>
+          <p className="landing-form-footnote">Your workspace, ready when you are.</p>
+        </form>
+      </dialog>
     </main>
   )
 }
@@ -1524,7 +1725,7 @@ function App() {
   return (
     <div className={`app-shell ${sidebarOpen ? '' : 'sidebar-collapsed'}`}>
       <aside className="sidebar">
-        <div className="sidebar-top"><button className="collapse-button" onClick={() => setSidebarOpen(v => !v)} title="Collapse sidebar"><ChevronLeft size={17} /></button><div className="brand"><div className="brand-mark">V</div><span>Vesper</span></div></div>
+        <div className="sidebar-top"><button className="collapse-button" onClick={() => setSidebarOpen(v => !v)} title="Collapse sidebar"><ChevronLeft size={17} /></button><div className="brand"><VesperLogo className="sidebar-logo" /><span>Vesper</span></div></div>
         <button className="new-chat" onClick={newChat}><Plus size={17} /><span>New chat</span></button>
         <div className="search-box"><Search size={15} /><input aria-label="Search conversations" placeholder="Search" value={search} onChange={e => setSearch(e.target.value)} /></div>
         <nav className="conversation-list">
@@ -1540,7 +1741,7 @@ function App() {
           shouldAutoScrollRef.current = scrollHeight - scrollTop - clientHeight <= 100
         }}>
           {timeline.length === 0
-            ? <div className="welcome"><div className="welcome-mark">V</div><h1>Intelligence at your fingertips.</h1><p>Explore ideas, solve problems, write code, and think deeper.</p><div className="prompt-grid">{[['Design a system','Sketch a clear architecture for a small collaborative workspace'],['Review my code','Help me find edge cases and improve maintainability'],['Explain a concept','Explain an advanced topic with practical examples'],['Write something','Draft a concise technical document or thoughtful email']].map(([title,prompt]) => <button key={title} onClick={() => send(prompt)}><strong>{title}</strong><span>{prompt}</span></button>)}</div></div>
+            ? <div className="welcome"><VesperLogo className="welcome-logo" /><h1>Intelligence at your fingertips.</h1><p>Explore ideas, solve problems, write code, and think deeper.</p><div className="prompt-grid">{[['Design a system','Sketch a clear architecture for a small collaborative workspace'],['Review my code','Help me find edge cases and improve maintainability'],['Explain a concept','Explain an advanced topic with practical examples'],['Write something','Draft a concise technical document or thoughtful email']].map(([title,prompt]) => <button key={title} onClick={() => send(prompt)}><strong>{title}</strong><span>{prompt}</span></button>)}</div></div>
             : <div className="message-list">
               {timeline.map(entry => entry.type === 'message'
                 ? <MessageView key={`${entry.message.role}-${entry.message.id}`} message={entry.message} canManage={isConversationOwner} onCopy={() => navigator.clipboard.writeText(entry.message.content)} onEdit={() => editMessage(entry.message)} onDelete={() => deleteMessage(entry.message)} />
