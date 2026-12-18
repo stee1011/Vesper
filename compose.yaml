@@ -118,7 +118,7 @@ services:
       dockerfile: Dockerfile
     container_name: vesper-backend
     env_file:
-      - ./backend/.env
+      - /home/stee1011/.env
     environment:
       DATABASE_URL: sqlite:////data/vesper.db
       PYTHON_KERNEL_IMAGE: vesper-python-kernel:latest
