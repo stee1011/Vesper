@@ -858,6 +858,8 @@ function App() {
   const [documentAssets, setDocumentAssets] = useState<DocumentArtifact[]>([])
   const [documentActivity, setDocumentActivity] = useState('')
   const [pythonConnected, setPythonConnected] = useState(false)
+  const [internetAccessEnabled, setInternetAccessEnabled] = useState(false)
+  const [internetAccessBusy, setInternetAccessBusy] = useState(false)
   const [pythonError, setPythonError] = useState('')
   const [pythonNotice, setPythonNotice] = useState('')
   const [pythonFileBusy, setPythonFileBusy] = useState(false)
@@ -944,6 +946,7 @@ function App() {
     socket.onclose = () => {
       if (!cancelled) {
         setPythonConnected(false)
+        setInternetAccessBusy(false)
         setTerminalBusy(false)
         setTerminalEntries(current => current.map(item => item.running
           ? { ...item, stderr: 'Terminal disconnected before the command finished.', exit_code: 2, running: false }
@@ -961,6 +964,7 @@ function App() {
     socket.onmessage = event => {
       const update = JSON.parse(event.data) as {
         type: string
+        enabled?: boolean
         execution_id?: string
         code?: string
         source?: string
@@ -980,7 +984,13 @@ function App() {
         cwd?: string
       }
       if (update.type === 'authenticated') {
-        if (!cancelled) setPythonConnected(true)
+        if (!cancelled) {
+          setPythonConnected(true)
+          socket.send(JSON.stringify({ action: 'internet_status' }))
+        }
+      } else if (update.type === 'internet_access_status' && typeof update.enabled === 'boolean') {
+        setInternetAccessEnabled(update.enabled)
+        setInternetAccessBusy(false)
       } else if (update.type === 'started' && update.execution_id && update.code !== undefined && update.source === 'assistant') {
         setPythonError('')
         setPythonNotice('')
@@ -1010,6 +1020,7 @@ function App() {
         })
       } else if (update.type === 'runtime_error') {
         setPythonError(update.message || 'Python execution failed.')
+        setInternetAccessBusy(false)
         setTerminalBusy(false)
         setTerminalEntries(current => current.map(item => item.running
           ? { ...item, stderr: update.message || 'Terminal request failed.', exit_code: 2, running: false }
@@ -1048,6 +1059,8 @@ function App() {
       } else if (update.type === 'cleaned') {
         setPythonError('')
         setPythonNotice('Python kernel and uploaded files were removed.')
+        setInternetAccessEnabled(false)
+        setInternetAccessBusy(false)
         setTerminalEntries([])
         setTerminalInput('')
         setTerminalBusy(false)
@@ -1124,6 +1137,8 @@ function App() {
     setPythonError('')
     setPythonNotice('')
     setPythonConnected(false)
+    setInternetAccessEnabled(false)
+    setInternetAccessBusy(false)
     setActiveId(id); setSidebarOpen(false)
     const res = await api(`/conversations/${id}/messages`, token)
     if (res.ok) setMessages(await res.json())
@@ -1137,6 +1152,17 @@ function App() {
     setPythonError('')
     setPythonNotice('')
     socket.send(JSON.stringify({ action }))
+  }
+  function setInternetAccess(enabled: boolean) {
+    const socket = pythonSocketRef.current
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      setPythonError('Python workspace is not connected yet. Try again in a moment.')
+      return
+    }
+    setPythonError('')
+    setPythonNotice('')
+    setInternetAccessBusy(true)
+    socket.send(JSON.stringify({ action: 'internet_access', enabled }))
   }
   function resetTerminalView() {
     setTerminalEntries([])
@@ -1291,6 +1317,8 @@ function App() {
     setPythonError('')
     setPythonNotice('')
     setPythonConnected(false)
+    setInternetAccessEnabled(false)
+    setInternetAccessBusy(false)
     setConversations(v => [conversation, ...v]); setActiveId(conversation.id); setMessages([])
   }
   async function renameConversation(conversation: Conversation) {
@@ -1312,6 +1340,8 @@ function App() {
       setDocumentAssets([])
       setDocumentActivity('')
       setPythonConnected(false)
+      setInternetAccessEnabled(false)
+      setInternetAccessBusy(false)
     }
   }
 
@@ -1481,6 +1511,8 @@ function App() {
         setPythonError('')
         setPythonNotice('')
         setPythonConnected(false)
+        setInternetAccessEnabled(false)
+        setInternetAccessBusy(false)
         setActiveId(id)
         setConversations(current => [conversation, ...current])
       }
@@ -1710,6 +1742,8 @@ function App() {
     setDocumentAssets([])
     setDocumentActivity('')
     setPythonConnected(false)
+    setInternetAccessEnabled(false)
+    setInternetAccessBusy(false)
     sessionStorage.removeItem('vesper-token')
     sessionStorage.removeItem('vesper-user')
     setToken('')
@@ -1763,7 +1797,7 @@ function App() {
           {pythonPanelOpen && (
             <section className="python-panel" aria-label="Python and Linux workspace">
               <div className="python-panel-heading">
-                <div><strong>Python workspace</strong><small>{pythonConnected ? 'Connected · internet access disabled' : 'Connecting to isolated workspace…'}</small></div>
+                <div><strong>Python workspace</strong><small>{pythonConnected ? `Connected · internet access ${internetAccessEnabled ? 'enabled' : 'disabled'}` : 'Connecting to isolated workspace…'}</small></div>
                 <button type="button" aria-label="Close Python panel" onClick={() => setPythonPanelOpen(false)}><X size={16} /></button>
               </div>
               <div className="python-panel-tabs" role="tablist" aria-label="Workspace view">
@@ -1782,7 +1816,7 @@ function App() {
                 </div>
                 : <div className="linux-terminal">
                   <div className="linux-terminal-history" role="log" aria-live="polite">
-                    {terminalEntries.length === 0 && <p className="linux-terminal-empty">Offline Linux workspace · commands run in the isolated Python container.</p>}
+                    {terminalEntries.length === 0 && <p className="linux-terminal-empty">Commands run in the isolated Python container. Internet access is {internetAccessEnabled ? 'enabled' : 'disabled'}.</p>}
                     {terminalEntries.map(entry => (
                       <div className="linux-terminal-entry" key={entry.id}>
                         <code>{entry.cwd} $ {entry.command}</code>
@@ -1796,9 +1830,19 @@ function App() {
                   </div>
                   {isConversationOwner
                     ? <>
+                    <label className="linux-terminal-network-toggle">
+                      <span><strong>Internet access</strong><small>Allow this workspace to reach the internet. This also applies to Python code.</small></span>
+                      <input
+                        type="checkbox"
+                        checked={internetAccessEnabled}
+                        onChange={event => setInternetAccess(event.currentTarget.checked)}
+                        disabled={!pythonConnected || internetAccessBusy}
+                        aria-label="Enable internet access for the Python workspace"
+                      />
+                    </label>
                     <form className="linux-terminal-form" onSubmit={sendTerminalCommand}>
                       <label htmlFor="linux-terminal-input">{terminalCwd} $</label>
-                      <input id="linux-terminal-input" value={terminalInput} onChange={event => setTerminalInput(event.target.value)} placeholder={pythonConnected ? 'Enter a command (offline)' : 'Connecting…'} disabled={!pythonConnected || terminalBusy} autoComplete="off" />
+                      <input id="linux-terminal-input" value={terminalInput} onChange={event => setTerminalInput(event.target.value)} placeholder={pythonConnected ? 'Enter a command' : 'Connecting…'} disabled={!pythonConnected || terminalBusy} autoComplete="off" />
                       <button type="submit" aria-label="Run terminal command" disabled={!pythonConnected || terminalBusy || !terminalInput.trim()}>{terminalBusy ? 'Running…' : <Send size={14} />}</button>
                     </form>
                     <form className="linux-terminal-download" onSubmit={event => void downloadWorkspaceFile(event)}>
@@ -1808,7 +1852,7 @@ function App() {
                     </form>
                     </>
                     : <p className="python-panel-notice">Only the conversation owner can run terminal commands.</p>}
-                  <p className="linux-terminal-note">Offline command console · 30-second limit · 64 KB output · browser downloads are shared from /uploads · files are shared with Python · download up to 20 MB from /workspace, /uploads, or /tmp · no interactive TTY</p>
+                  <p className="linux-terminal-note">30-second limit · 64 KB output · browser downloads are shared from /uploads · files are shared with Python · download up to 20 MB from /workspace, /uploads, or /tmp · no interactive TTY</p>
                 </div>}
               {pythonError && <p className="python-panel-error" role="status">{pythonError}</p>}
               {pythonNotice && <p className="python-panel-notice" role="status">{pythonNotice}</p>}

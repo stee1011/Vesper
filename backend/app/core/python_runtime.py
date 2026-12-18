@@ -76,6 +76,7 @@ class PythonKernelManager:
         self._listeners: dict[tuple[int, int], set[tuple[Any, Any]]] = {}
         self._lock = threading.RLock()
         self._networks: dict[str, Any] = {}
+        self._internet_networks: dict[str, Any] = {}
 
     def _docker_client(self) -> Any:
         if self._docker is None:
@@ -126,6 +127,88 @@ class PythonKernelManager:
                 network.connect(backend)
         self._networks[key] = network
         return network
+
+    @staticmethod
+    def _internet_network_name(key: str) -> str:
+        return f"vesper-python-internet-{key}"
+
+    def _get_internet_network(self, client: Any, key: str) -> Any:
+        network = self._internet_networks.get(key)
+        if network is None:
+            name = self._internet_network_name(key)
+            networks = client.networks.list(names=[name])
+            network = networks[0] if networks else client.networks.create(
+                name,
+                driver="bridge",
+                internal=False,
+                labels={
+                    "vesper.managed": "python-kernel-internet",
+                    "vesper.session": key,
+                },
+            )
+        self._internet_networks[key] = network
+        return network
+
+    @classmethod
+    def _has_internet_network(cls, container: Any, key: str) -> bool:
+        container.reload()
+        networks = container.attrs.get("NetworkSettings", {}).get("Networks", {})
+        return cls._internet_network_name(key) in networks
+
+    def internet_access_enabled(self, user_id: int, conversation_id: int) -> bool:
+        key = self._session_key(user_id, conversation_id)
+        with self._lock:
+            session = self._sessions.get(key)
+        try:
+            if session is not None:
+                with session.lock:
+                    return self._has_internet_network(session.container, key)
+            docker = self._docker_client()
+            containers = docker.containers.list(
+                all=True,
+                filters={"label": [f"vesper.session={key}", "vesper.managed=python-kernel"]},
+            )
+            return bool(containers and self._has_internet_network(containers[0], key))
+        except PythonRuntimeUnavailable:
+            raise
+        except Exception as error:
+            raise PythonRuntimeUnavailable(
+                f"Could not read Python internet access: {error}"
+            ) from error
+
+    def set_internet_access(
+        self, user_id: int, conversation_id: int, enabled: bool
+    ) -> bool:
+        if not isinstance(enabled, bool):
+            raise ValueError("Internet access must be enabled or disabled.")
+
+        session = self.get_session(user_id, conversation_id)
+        with session.lock:
+            try:
+                if enabled:
+                    network = self._get_internet_network(self._docker_client(), session.key)
+                    network.reload()
+                    if session.container.id not in network.attrs.get("Containers", {}):
+                        network.connect(session.container)
+                else:
+                    networks = self._docker_client().networks.list(
+                        names=[self._internet_network_name(session.key)]
+                    )
+                    if networks:
+                        network = networks[0]
+                        network.reload()
+                        if session.container.id in network.attrs.get("Containers", {}):
+                            network.disconnect(session.container, force=True)
+                        network.remove()
+                    self._internet_networks.pop(session.key, None)
+                self._touch_session(session)
+                return self._has_internet_network(session.container, session.key)
+            except PythonRuntimeUnavailable:
+                raise
+            except Exception as error:
+                raise PythonRuntimeUnavailable(
+                    f"Could not update Python internet access: {error}"
+                ) from error
 
     def _get_volume(self, client: Any, key: str, create: bool = False) -> Any | None:
         matches = client.volumes.list(
@@ -246,6 +329,7 @@ class PythonKernelManager:
                 container.remove(force=True)
             self._remove_volume(key)
             self._remove_network(key)
+            self._remove_internet_network(key)
             if isinstance(error, PythonRuntimeUnavailable):
                 raise
             raise PythonRuntimeUnavailable(
@@ -275,6 +359,7 @@ class PythonKernelManager:
             container.remove(force=True)
             self._remove_volume(key)
             self._remove_network(key)
+            self._remove_internet_network(key)
             return None
         session = KernelSession(key, user_id, conversation_id, container, volume, client, info)
         self._touch_session(session)
@@ -714,6 +799,7 @@ finally:
                     container.remove(force=True)
         self._remove_volume(key)
         self._remove_network(key)
+        self._remove_internet_network(key)
 
     def remove_conversation_for_user_action(self, user_id: int, conversation_id: int) -> None:
         if self._docker is None:
@@ -740,6 +826,16 @@ finally:
                 network.reload()
                 if backend.id in network.attrs.get("Containers", {}):
                     network.disconnect(backend, force=True)
+            network.remove()
+
+    def _remove_internet_network(self, key: str) -> None:
+        network = self._internet_networks.pop(key, None)
+        if network is None and self._docker is not None:
+            networks = self._docker.networks.list(
+                names=[self._internet_network_name(key)]
+            )
+            network = networks[0] if networks else None
+        if network is not None:
             network.remove()
 
     def _create_upload_helper(self, volume: Any) -> Any:

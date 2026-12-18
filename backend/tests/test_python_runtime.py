@@ -74,6 +74,72 @@ class PythonRuntimeTests(unittest.TestCase):
         self.assertIn(backend.id, network.attrs["Containers"])
         self.assertEqual(network.connect_count, 1)
 
+    def test_internet_access_toggle_attaches_and_removes_session_network(self):
+        manager = PythonKernelManager()
+        key = manager._session_key(1, 2)
+
+        class FakeContainer:
+            id = "kernel-container"
+
+            def __init__(self):
+                self.attrs = {"NetworkSettings": {"Networks": {}}}
+
+            def reload(self):
+                pass
+
+        class FakeNetwork:
+            def __init__(self, name):
+                self.name = name
+                self.attrs = {"Containers": {}}
+                self.removed = False
+
+            def reload(self):
+                pass
+
+            def connect(self, container):
+                self.attrs["Containers"][container.id] = {}
+                container.attrs["NetworkSettings"]["Networks"][self.name] = {}
+
+            def disconnect(self, container, force):
+                del self.attrs["Containers"][container.id]
+                del container.attrs["NetworkSettings"]["Networks"][self.name]
+
+            def remove(self):
+                self.removed = True
+
+        class FakeNetworks:
+            def __init__(self):
+                self.network = None
+                self.create_options = None
+
+            def list(self, names):
+                return [self.network] if self.network and not self.network.removed and self.network.name in names else []
+
+            def create(self, name, **options):
+                self.create_options = options
+                self.network = FakeNetwork(name)
+                return self.network
+
+        container = FakeContainer()
+        session = KernelSession(key, 1, 2, container, object(), object(), {})
+        networks = FakeNetworks()
+        manager._docker = SimpleNamespace(networks=networks)
+        manager._sessions[key] = session
+
+        with (
+            patch.object(manager, "get_session", return_value=session),
+            patch.object(manager, "_touch_session"),
+        ):
+            self.assertFalse(manager.internet_access_enabled(1, 2))
+            self.assertTrue(manager.set_internet_access(1, 2, True))
+            self.assertTrue(manager.internet_access_enabled(1, 2))
+            self.assertFalse(manager.set_internet_access(1, 2, False))
+            self.assertFalse(manager.internet_access_enabled(1, 2))
+
+        self.assertEqual(networks.create_options["driver"], "bridge")
+        self.assertFalse(networks.create_options["internal"])
+        self.assertTrue(networks.network.removed)
+
     def test_session_keys_are_scoped_to_user_and_conversation(self):
         key = PythonKernelManager._session_key(1, 2)
 

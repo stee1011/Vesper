@@ -272,7 +272,10 @@ async def python_websocket(
                         "type": "runtime_error",
                         "message": "Python execution is available to Vesper's AI only.",
                     })
-                elif action in {"interrupt", "restart", "cleanup", "terminal"} and user_id != owner_id:
+                elif action in {
+                    "interrupt", "restart", "cleanup", "terminal",
+                    "internet_access",
+                } and user_id != owner_id:
                     await websocket.send_json({
                         "type": "runtime_error",
                         "message": "Only the conversation owner can manage its Python session.",
@@ -312,6 +315,46 @@ async def python_websocket(
                             "exit_code": 2,
                             "timed_out": False,
                             "truncated": False,
+                        })
+                elif action == "internet_status":
+                    try:
+                        enabled = await asyncio.to_thread(
+                            python_kernel_manager.internet_access_enabled,
+                            owner_id,
+                            conversation_id,
+                        )
+                        await websocket.send_json({
+                            "type": "internet_access_status",
+                            "enabled": enabled,
+                        })
+                    except PythonRuntimeUnavailable as error:
+                        await websocket.send_json({
+                            "type": "runtime_error",
+                            "message": str(error),
+                        })
+                elif action == "internet_access":
+                    enabled = message.get("enabled")
+                    if not isinstance(enabled, bool):
+                        await websocket.send_json({
+                            "type": "runtime_error",
+                            "message": "Internet access must be enabled or disabled.",
+                        })
+                        continue
+                    try:
+                        current = await asyncio.to_thread(
+                            python_kernel_manager.set_internet_access,
+                            owner_id,
+                            conversation_id,
+                            enabled,
+                        )
+                        await websocket.send_json({
+                            "type": "internet_access_status",
+                            "enabled": current,
+                        })
+                    except (PythonRuntimeUnavailable, ValueError) as error:
+                        await websocket.send_json({
+                            "type": "runtime_error",
+                            "message": str(error),
                         })
                 elif action == "interrupt":
                     try:

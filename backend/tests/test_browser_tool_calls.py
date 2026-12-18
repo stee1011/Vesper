@@ -156,8 +156,13 @@ class BrowserToolCallTests(unittest.TestCase):
         self.assertIn("Browser downloads and Python uploads", tools_by_name["execute_python"]["description"])
         self.assertIn("download", tools_by_name["browser_action"]["parameters"]["properties"]["action"]["enum"])
         self.assertIn("workspace has no internet access", tools_by_name["execute_python"]["description"])
+        self.assertIn("limited to 20 MB", tools_by_name["browser_action"]["description"])
         self.assertNotIn("/uploads/", tools_by_name["execute_python"]["description"])
         self.assertIn("Do not ask for confirmation before doing a clearly requested file task", client.requests[0]["messages"][0]["content"])
+        self.assertIn(
+            "Before claiming the Python kernel or terminal has no internet access",
+            client.requests[0]["messages"][0]["content"],
+        )
         self.assertIn("document_id shown in the attached-document context", tools_by_name["qgis_geospatial"]["description"])
         self.assertIn(
             "Files attached through Files & maps are not automatically available inside the Python kernel.",

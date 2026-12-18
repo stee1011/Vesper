@@ -793,6 +793,77 @@
   gap: 8px;
 }
 
+.linux-terminal-network-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 10px;
+  border: 1px solid #e3dcd4;
+  border-radius: 6px;
+  background: #fff;
+}
+
+.linux-terminal-network-toggle span {
+  display: grid;
+  gap: 3px;
+}
+
+.linux-terminal-network-toggle strong {
+  color: var(--vesper-brown-dark);
+  font-size: 11px;
+}
+
+.linux-terminal-network-toggle small {
+  color: #77716c;
+  font-size: 10px;
+}
+
+.linux-terminal-network-toggle input {
+  appearance: none;
+  position: relative;
+  flex: 0 0 38px;
+  width: 38px;
+  height: 22px;
+  margin: 0;
+  border: 1px solid #c9c0b7;
+  border-radius: 999px;
+  background: #e3dcd4;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.linux-terminal-network-toggle input::before {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  content: "";
+  transition: transform 140ms ease;
+}
+
+.linux-terminal-network-toggle input:checked {
+  border-color: var(--vesper-brown);
+  background: var(--vesper-brown);
+}
+
+.linux-terminal-network-toggle input:checked::before {
+  transform: translateX(16px);
+}
+
+.linux-terminal-network-toggle input:focus-visible {
+  outline: 2px solid var(--vesper-brown);
+  outline-offset: 2px;
+}
+
+.linux-terminal-network-toggle input:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
 .linux-terminal-history {
   max-height: 220px;
   min-height: 100px;
@@ -2690,6 +2761,7 @@ html[data-theme="dark"] .model-picker-trigger,
 html[data-theme="dark"] .browser-action-card,
 html[data-theme="dark"] .document-artifact-card,
 html[data-theme="dark"] .python-panel,
+html[data-theme="dark"] .linux-terminal-network-toggle,
 html[data-theme="dark"] .python-execution-cell,
 html[data-theme="dark"] .pending-document,
 html[data-theme="dark"] .settings-modal,
@@ -2750,6 +2822,7 @@ html[data-theme="dark"] .document-artifact-details > strong,
 html[data-theme="dark"] .document-artifact-details > button,
 html[data-theme="dark"] .python-panel-heading strong,
 html[data-theme="dark"] .python-panel-notice,
+html[data-theme="dark"] .linux-terminal-network-toggle strong,
 html[data-theme="dark"] .python-panel-tabs button.active,
 html[data-theme="dark"] .linux-terminal-form label,
 html[data-theme="dark"] .linux-terminal-download label,
@@ -2761,6 +2834,7 @@ html[data-theme="dark"] .browser-action-card > summary small,
 html[data-theme="dark"] .document-artifact-card > summary small,
 html[data-theme="dark"] .document-artifact-details > span,
 html[data-theme="dark"] .python-panel-heading small,
+html[data-theme="dark"] .linux-terminal-network-toggle small,
 html[data-theme="dark"] .python-execution-cell summary small {
   color: var(--chat-muted);
 }
