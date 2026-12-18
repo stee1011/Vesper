@@ -119,11 +119,26 @@ class PythonTerminalTests(unittest.TestCase):
         self.session.container = container
         with (
             patch.object(self.manager, "get_session", return_value=self.session),
-            self.assertRaisesRegex(ValueError, "limited to files under /workspace or /tmp"),
+            self.assertRaisesRegex(ValueError, "limited to files under /workspace, /uploads, or /tmp"),
         ):
             self.manager.read_workspace_file(1, 2, "../../../etc/passwd")
 
         self.assertEqual(container.calls, [])
+
+    def test_reads_persisted_browser_downloads_from_upload_storage(self):
+        container = FakeWorkspaceFileContainer()
+        self.session.container = container
+        with (
+            patch.object(self.manager, "get_session", return_value=self.session),
+            patch.object(self.manager, "_touch_session"),
+        ):
+            filename, content = self.manager.read_workspace_file(
+                1, 2, "/uploads/ab12-dataset.csv"
+            )
+
+        self.assertEqual(filename, "ab12-dataset.csv")
+        self.assertEqual(content, b"file contents")
+        self.assertEqual(container.calls[0][0][-2], "/uploads/ab12-dataset.csv")
 
     def test_reports_oversized_workspace_files(self):
         container = FakeWorkspaceFileContainer(

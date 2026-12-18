@@ -2778,6 +2778,7 @@ html[data-theme="dark"] .linux-terminal-download input,
 html[data-theme="dark"] .document-artifact-details > button,
 html[data-theme="dark"] .settings-modal select,
 html[data-theme="dark"] .settings-modal input:not([type="range"]),
+html[data-theme="dark"] .settings-modal textarea,
 html[data-theme="dark"] .developer-model-form input:not([type="checkbox"]),
 html[data-theme="dark"] .developer-model-form select,
 html[data-theme="dark"] .developer-model-form textarea,
@@ -2785,6 +2786,139 @@ html[data-theme="dark"] .premium-unlock-form input {
   background: #302b27;
   color: var(--chat-text);
   border-color: var(--chat-line);
+}
+
+.settings-modal {
+  width: min(600px, calc(100vw - 32px));
+  max-height: min(90vh, 900px);
+  overflow-y: auto;
+}
+
+.browser-access-settings {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--chat-line);
+}
+
+.browser-access-settings h3,
+.browser-access-settings h4 {
+  margin: 0 0 6px;
+  color: var(--chat-title);
+  font-size: 13px;
+}
+
+.browser-access-settings p {
+  margin: 0 0 10px;
+  color: var(--chat-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.settings-modal .browser-origin-field,
+.settings-modal .browser-credential-form label {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  margin: 10px 0;
+  color: var(--chat-text);
+}
+
+.settings-modal .browser-origin-field textarea,
+.settings-modal .browser-credential-form input {
+  width: 100%;
+  min-height: 36px;
+  border: 1px solid var(--chat-line);
+  border-radius: 6px;
+  padding: 8px;
+  background: var(--chat-surface);
+  color: var(--chat-text);
+  font: inherit;
+}
+
+.settings-modal .browser-origin-field textarea {
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.browser-settings-help {
+  margin-top: -6px !important;
+}
+
+.browser-credential-form {
+  padding: 10px;
+  border: 1px solid var(--chat-line);
+  border-radius: 8px;
+  background: var(--chat-surface-raised);
+}
+
+.browser-credential-form .primary-button {
+  min-height: 36px;
+  margin-top: 4px;
+}
+
+.browser-credential-list {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.browser-credential-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--chat-line);
+  border-radius: 7px;
+}
+
+.browser-credential-list li span {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.browser-credential-list li strong {
+  font-size: 12px;
+}
+
+.browser-credential-list li small {
+  overflow-wrap: anywhere;
+  color: var(--chat-muted);
+}
+
+.browser-credential-list button {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid var(--chat-line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--chat-muted);
+  cursor: pointer;
+}
+
+.saved-credential-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+  color: var(--chat-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.saved-credential-toggle.active {
+  color: var(--chat-accent);
+}
+
+.saved-credential-toggle input {
+  accent-color: var(--chat-accent);
 }
 
 html[data-theme="dark"] .python-panel-tools button {
@@ -3034,18 +3168,11 @@ html[data-theme="dark"] .app-shell textarea:focus-visible {
   grid-template-columns: minmax(0, 1fr);
   align-content: center;
   padding: clamp(34px, 6vw, 80px) clamp(18px, 5vw, 72px) 60px;
-  scroll-margin-top: 72px;
-}
-
-.landing-hero .auth-background-video {
-  filter: blur(5px) brightness(0.42) saturate(0.58);
-  transform: scale(1.06);
-}
-
-.landing-hero .auth-video-scrim {
   background:
-    linear-gradient(110deg, rgba(42, 28, 20, 0.6), rgba(54, 35, 25, 0.42) 48%, rgba(39, 25, 18, 0.64)),
-    linear-gradient(0deg, rgba(49, 32, 23, 0.42), rgba(49, 32, 23, 0.14) 60%);
+    radial-gradient(ellipse at 74% 42%, rgba(116, 73, 55, 0.34), transparent 36%),
+    radial-gradient(ellipse at 25% 82%, rgba(82, 64, 76, 0.28), transparent 48%),
+    linear-gradient(118deg, #181617 0%, #211919 53%, #302019 100%);
+  scroll-margin-top: 72px;
 }
 
 .landing-hero-content {
@@ -3739,73 +3866,38 @@ html[data-theme="dark"] .app-shell textarea:focus-visible {
 
 .landing-hero-artwork {
   position: relative;
-  display: grid;
   width: min(100%, 440px);
-  min-height: 430px;
-  place-items: center;
+  min-height: clamp(380px, 42vw, 520px);
   justify-self: center;
 }
 
-.landing-orbit-system {
-  position: relative;
-  display: grid;
-  width: min(78vw, 350px);
-  aspect-ratio: 1;
-  place-items: center;
-  transform: translate3d(0, var(--hero-art-offset, 0px), 0) rotate(var(--hero-art-turn, 0deg));
-  transition: transform 80ms linear;
-}
-
-.landing-orbit-ring {
+.landing-scene-viewport {
   position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.landing-scene-canvas {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  touch-action: pan-y;
+}
+
+.landing-scene-canvas canvas {
   display: block;
-  border: 1px solid rgba(245, 220, 195, 0.3);
-  border-radius: 50%;
+  width: 100%;
+  height: 100%;
 }
 
-.landing-orbit-ring-outer {
-  inset: 3%;
-  transform: rotate(-24deg) scaleY(0.42);
-  border-style: dashed;
-  animation: landing-orbit-rotate 28s linear infinite;
-}
-
-.landing-orbit-ring-inner {
-  inset: 15%;
-  border-color: rgba(241, 190, 149, 0.25);
-  box-shadow: 0 0 48px rgba(234, 170, 119, 0.1), inset 0 0 34px rgba(234, 170, 119, 0.06);
-  animation: landing-orbit-breathe 5s ease-in-out infinite;
-}
-
-.hero-orbit-logo {
+.hero-scene-fallback {
+  position: absolute;
+  top: 50%;
+  left: 50%;
   width: 54%;
   height: 54%;
-  filter: drop-shadow(0 16px 30px rgba(16, 11, 8, 0.28));
-}
-
-.landing-orbit-spark {
-  position: absolute;
-  width: 9px;
-  height: 9px;
-  border: 1px solid rgba(255, 245, 229, 0.8);
-  border-radius: 50%;
-  background: #e8b184;
-  box-shadow: 0 0 18px rgba(243, 192, 147, 0.88);
-}
-
-.landing-orbit-spark-one {
-  top: 17%;
-  right: 16%;
-  animation: landing-spark-pulse 2.8s ease-in-out infinite;
-}
-
-.landing-orbit-spark-two {
-  bottom: 21%;
-  left: 12%;
-  width: 6px;
-  height: 6px;
-  background: #b6d5cb;
-  animation: landing-spark-pulse 3.4s 700ms ease-in-out infinite;
+  transform: translate(-50%, -50%);
+  filter: drop-shadow(0 20px 36px rgba(16, 11, 8, 0.4));
 }
 
 .landing-artifact-chip {
@@ -3947,18 +4039,6 @@ html[data-theme="dark"] .app-shell textarea:focus-visible {
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
-@keyframes landing-orbit-rotate {
-  to { transform: rotate(336deg) scaleY(0.42); }
-}
-
-@keyframes landing-orbit-breathe {
-  50% { transform: scale(1.035); opacity: 0.72; }
-}
-
-@keyframes landing-spark-pulse {
-  50% { opacity: 0.45; transform: scale(0.72); }
-}
-
 @keyframes landing-chip-float {
   50% { transform: translateY(-7px); }
 }
@@ -3970,7 +4050,7 @@ html[data-theme="dark"] .app-shell textarea:focus-visible {
 
 @media (max-width: 900px) {
   .landing-hero-artwork {
-    min-height: 360px;
+    min-height: 400px;
   }
 
   .landing-spectrum-content.auth-brand {
@@ -4013,13 +4093,13 @@ html[data-theme="dark"] .app-shell textarea:focus-visible {
   }
 
   .landing-hero-artwork {
-    width: min(100%, 390px);
-    min-height: 300px;
+    width: min(100%, 440px);
+    min-height: 330px;
     margin: -4px auto 0;
   }
 
-  .landing-orbit-system {
-    width: min(68vw, 280px);
+  .landing-scene-viewport {
+    inset: -10px -8px;
   }
 
   .landing-artifact-chip-python {
@@ -4036,12 +4116,15 @@ html[data-theme="dark"] .app-shell textarea:focus-visible {
   }
 }
 
+@media (max-width: 480px) {
+  .landing-hero-artwork {
+    min-height: 300px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .landing-spectrum-frame,
   .landing-spectrum-frame::before,
-  .landing-orbit-ring-outer,
-  .landing-orbit-ring-inner,
-  .landing-orbit-spark,
   .landing-artifact-chip,
   .landing-login-dialog[open] {
     animation: none;
@@ -4049,10 +4132,5 @@ html[data-theme="dark"] .app-shell textarea:focus-visible {
 
   .landing-spectrum-frame {
     filter: none;
-  }
-
-  .landing-orbit-system {
-    transform: none;
-    transition: none;
   }
 }

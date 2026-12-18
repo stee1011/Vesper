@@ -19,6 +19,11 @@ class BrowserManager:
         url: str = "",
         selector: str = "",
         text: str = "",
+        *,
+        allowed_local_origins: list[str] | None = None,
+        credential_origin: str = "",
+        credential_field: str = "",
+        credential_value: str = "",
     ) -> dict[str, Any]:
         if (
             len(settings.browser_worker_token) < 32
@@ -27,14 +32,31 @@ class BrowserManager:
             raise BrowserRuntimeUnavailable(
                 "Browser automation is not configured. Set BROWSER_WORKER_TOKEN in backend/.env."
             )
-        if action not in {"navigate", "click", "fill", "screenshot", "pdf", "close"}:
+        if action not in {
+            "navigate", "click", "fill", "fill_saved_credential", "download",
+            "screenshot", "pdf", "close",
+        }:
             raise ValueError("Unsupported browser action.")
-        if len(url) > 2048 or len(selector) > 1000 or len(text) > 5000:
+        if (
+            len(url) > 2048
+            or len(selector) > 1000
+            or len(text) > 5000
+            or len(credential_value) > 2048
+        ):
             raise ValueError("Browser action arguments exceed the allowed size.")
         if action == "navigate" and not url:
             raise ValueError("A URL is required to navigate.")
         if action in {"click", "fill"} and not selector:
             raise ValueError("A selector is required for this browser action.")
+        if action == "fill_saved_credential" and (
+            not selector
+            or not credential_origin
+            or credential_field not in {"username", "password"}
+            or not credential_value
+        ):
+            raise ValueError("A saved credential, field, and selector are required.")
+        if action == "download" and not url and not selector:
+            raise ValueError("A download URL or selector is required for this browser action.")
         session_id = hashlib.sha256(
             f"{user_id}:{conversation_id}".encode("utf-8")
         ).hexdigest()[:32]
@@ -48,6 +70,10 @@ class BrowserManager:
                     "url": url,
                     "selector": selector,
                     "text": text,
+                    "allowed_local_origins": allowed_local_origins or [],
+                    "credential_origin": credential_origin,
+                    "credential_field": credential_field,
+                    "credential_value": credential_value,
                 },
                 timeout=httpx.Timeout(5.0 if action == "close" else 45.0),
             )

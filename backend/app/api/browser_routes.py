@@ -33,6 +33,10 @@ def browser_action_response(record: BrowserAction) -> dict[str, Any]:
         "error": record.error,
         "screenshot": record.screenshot,
         "pdf": record.pdf,
+        "download_filename": record.download_filename,
+        "download_path": record.download_path,
+        "download_size": record.download_size,
+        "download_media_type": record.download_media_type,
         "created_at": record.created_at.isoformat(),
     }
 
@@ -56,6 +60,10 @@ def record_browser_action(
             error=result.get("error", ""),
             screenshot=result.get("screenshot", ""),
             pdf=result.get("pdf", ""),
+            download_filename=result.get("download_filename", ""),
+            download_path=result.get("download_path", ""),
+            download_size=result.get("download_size", 0),
+            download_media_type=result.get("download_media_type", ""),
         )
         db.add(record)
         db.commit()

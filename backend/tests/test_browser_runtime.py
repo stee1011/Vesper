@@ -45,11 +45,49 @@ class BrowserRuntimeTests(unittest.TestCase):
         self.assertEqual(post.call_args.kwargs["json"]["action"], "navigate")
         self.assertEqual(len(post.call_args.kwargs["json"]["session_id"]), 32)
 
+    def test_posts_download_action_to_the_isolated_worker(self):
+        manager = BrowserManager()
+        with (
+            patch("app.core.browser_runtime.settings.browser_worker_token", WORKER_TOKEN),
+            patch("app.core.browser_runtime.httpx.post", return_value=FakeResponse()) as post,
+        ):
+            manager.execute(7, 42, "download", selector="a.dataset")
+
+        self.assertEqual(post.call_args.kwargs["json"]["action"], "download")
+        self.assertEqual(post.call_args.kwargs["json"]["selector"], "a.dataset")
+
+    def test_posts_approved_local_origin_and_secret_to_worker_without_returning_it(self):
+        manager = BrowserManager()
+        with (
+            patch("app.core.browser_runtime.settings.browser_worker_token", WORKER_TOKEN),
+            patch(
+                "app.core.browser_runtime.httpx.post",
+                return_value=FakeResponse(),
+            ) as post,
+        ):
+            result = manager.execute(
+                7,
+                42,
+                "fill_saved_credential",
+                selector="#password",
+                allowed_local_origins=["http://localhost:5000"],
+                credential_origin="http://localhost:5000",
+                credential_field="password",
+                credential_value="private-password",
+            )
+
+        payload = post.call_args.kwargs["json"]
+        self.assertEqual(payload["allowed_local_origins"], ["http://localhost:5000"])
+        self.assertEqual(payload["credential_value"], "private-password")
+        self.assertNotIn("private-password", result.values())
+
     def test_rejects_oversized_action_arguments(self):
         manager = BrowserManager()
         with patch("app.core.browser_runtime.settings.browser_worker_token", WORKER_TOKEN):
             with self.assertRaisesRegex(ValueError, "exceed the allowed size"):
                 manager.execute(1, 2, "navigate", url="https://example.com", text="x" * 5001)
+            with self.assertRaisesRegex(ValueError, "download URL or selector"):
+                manager.execute(1, 2, "download")
 
 
 if __name__ == "__main__":

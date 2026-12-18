@@ -1,5 +1,5 @@
 from datetime import datetime
-from sqlalchemy import create_engine, ForeignKey, Index, String, Text, Float, Integer, DateTime, Boolean, inspect, text
+from sqlalchemy import create_engine, ForeignKey, Index, String, Text, Float, Integer, DateTime, Boolean, JSON, UniqueConstraint, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, Session
 from ..core.config import settings
 
@@ -18,6 +18,9 @@ class User(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     conversations: Mapped[list["Conversation"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     settings: Mapped["UserSettings | None"] = relationship(back_populates="user", cascade="all, delete-orphan", uselist=False)
+    browser_credentials: Mapped[list["BrowserCredential"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
 
 
 class Conversation(Base):
@@ -92,7 +95,7 @@ class BrowserAction(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     conversation_id: Mapped[int] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"), index=True)
     message_id: Mapped[int] = mapped_column(ForeignKey("messages.id", ondelete="CASCADE"), index=True)
-    action: Mapped[str] = mapped_column(String(20))
+    action: Mapped[str] = mapped_column(String(40))
     status: Mapped[str] = mapped_column(String(20))
     url: Mapped[str] = mapped_column(String(2048), default="")
     title: Mapped[str] = mapped_column(String(500), default="")
@@ -100,6 +103,10 @@ class BrowserAction(Base):
     error: Mapped[str] = mapped_column(Text, default="")
     screenshot: Mapped[str] = mapped_column(Text, default="")
     pdf: Mapped[str] = mapped_column(Text, default="")
+    download_filename: Mapped[str] = mapped_column(String(255), default="")
+    download_path: Mapped[str] = mapped_column(String(500), default="")
+    download_size: Mapped[int] = mapped_column(Integer, default=0)
+    download_media_type: Mapped[str] = mapped_column(String(120), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
     conversation: Mapped["Conversation"] = relationship(back_populates="browser_actions")
     message: Mapped["Message"] = relationship(back_populates="browser_actions")
@@ -134,7 +141,25 @@ class UserSettings(Base):
     max_tokens: Mapped[int] = mapped_column(Integer, default=16384)
     reasoning_effort: Mapped[str] = mapped_column(String(20), default="medium")
     theme: Mapped[str] = mapped_column(String(20), default="light")
+    local_browser_origins: Mapped[list[str]] = mapped_column(JSON, default=list)
     user: Mapped["User"] = relationship(back_populates="settings")
+
+
+class BrowserCredential(Base):
+    __tablename__ = "browser_credentials"
+    __table_args__ = (
+        UniqueConstraint("user_id", "origin", "label", name="uq_browser_credential_user_origin_label"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    origin: Mapped[str] = mapped_column(String(500))
+    label: Mapped[str] = mapped_column(String(120))
+    encrypted_username: Mapped[str] = mapped_column(Text)
+    encrypted_password: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    user: Mapped["User"] = relationship(back_populates="browser_credentials")
 
 
 class PremiumEntitlement(Base):
@@ -176,6 +201,35 @@ with engine.begin() as connection:
         connection.execute(text(
             "ALTER TABLE python_executions ADD COLUMN source VARCHAR(20) NOT NULL DEFAULT 'legacy'"
         ))
+    browser_columns = {
+        column["name"] for column in inspect(connection).get_columns("browser_actions")
+    }
+    for column, definition in (
+        ("download_filename", "VARCHAR(255) NOT NULL DEFAULT ''"),
+        ("download_path", "VARCHAR(500) NOT NULL DEFAULT ''"),
+        ("download_size", "INTEGER NOT NULL DEFAULT 0"),
+        ("download_media_type", "VARCHAR(120) NOT NULL DEFAULT ''"),
+    ):
+        if column not in browser_columns:
+            connection.execute(text(
+                f"ALTER TABLE browser_actions ADD COLUMN {column} {definition}"
+            ))
+    settings_columns = {
+        column["name"] for column in inspect(connection).get_columns("user_settings")
+    }
+    if "local_browser_origins" not in settings_columns:
+        connection.execute(text(
+            "ALTER TABLE user_settings ADD COLUMN local_browser_origins JSON NOT NULL DEFAULT '[]'"
+        ))
+    if connection.dialect.name != "sqlite":
+        action_column = next(
+            column for column in inspect(connection).get_columns("browser_actions")
+            if column["name"] == "action"
+        )
+        if getattr(action_column["type"], "length", 0) < 40:
+            connection.execute(text(
+                "ALTER TABLE browser_actions ALTER COLUMN action TYPE VARCHAR(40)"
+            ))
 
 
 def get_db():

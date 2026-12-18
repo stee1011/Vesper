@@ -18,8 +18,10 @@ import 'katex/dist/katex.min.css'
 import './App.css'
 import './refinements.css'
 import DeveloperModels from './DeveloperModels.tsx'
+import BrowserAccessSettings from './BrowserAccessSettings.tsx'
 
 const DiagramView = lazy(() => import('./FlowchartView.tsx'))
+const VesperHeroScene = lazy(() => import('./VesperHeroScene.tsx'))
 
 const API = '/api'
 type Conversation = { id: number; user_id: number; title: string; model: string; created_at: string; updated_at: string }
@@ -30,7 +32,7 @@ type Message = { id: number; role: 'user' | 'assistant'; content: string; reason
 type PythonOutput = { output_type: string; name?: string; text?: string; data?: Record<string, unknown>; ename?: string; evalue?: string; traceback?: string[] }
 type PythonExecution = { id: string; code: string; source: string; status: string; outputs: PythonOutput[]; error: string; created_at: string }
 type TerminalEntry = { id: string; command: string; cwd: string; stdout: string; stderr: string; exit_code?: number; timed_out?: boolean; truncated?: boolean; running: boolean }
-type BrowserAction = { id: string; message_id: number; action: string; status: string; url: string; title: string; text: string; error: string; screenshot: string; pdf: string; created_at: string }
+type BrowserAction = { id: string; message_id: number; action: string; status: string; url: string; title: string; text: string; error: string; screenshot: string; pdf: string; download_filename: string; download_path: string; download_size: number; download_media_type: string; created_at: string }
 type DocumentArtifact = { id: string; conversation_id: number; message_id: number | null; filename: string; media_type: string; size: number; kind: 'upload' | 'generated' | 'converted' | 'map'; created_at: string }
 type ChatTimelineEntry =
   | { type: 'message'; message: Message; index: number }
@@ -174,15 +176,28 @@ function PythonExecutionCell({ execution }: { execution: PythonExecution }) {
   )
 }
 
-function BrowserActionCell({ action }: { action: BrowserAction }) {
+function BrowserActionCell({
+  action,
+  onDownload,
+  canDownload,
+}: {
+  action: BrowserAction
+  onDownload: (path: string, filename: string) => void
+  canDownload: boolean
+}) {
   const labels: Record<string, string> = {
     navigate: 'Opened website',
     click: 'Clicked website control',
     fill: 'Filled website field',
+    fill_saved_credential: 'Filled saved login field',
+    download: 'Website download',
     screenshot: 'Website screenshot',
     pdf: 'Website PDF',
     close: 'Closed browser session',
   }
+  const downloadSize = (action.download_size || 0) < 1024 * 1024
+    ? `${Math.max(1, Math.round((action.download_size || 0) / 1024))} KB`
+    : `${((action.download_size || 0) / (1024 * 1024)).toFixed(1)} MB`
   return (
     <details className={`browser-action-card ${action.status}`} open>
       <summary><Globe2 size={14} /><span>{labels[action.action] || 'Browser action'}</span><small>{action.status === 'complete' ? 'Complete' : 'Error'}</small></summary>
@@ -192,6 +207,11 @@ function BrowserActionCell({ action }: { action: BrowserAction }) {
       {action.error && <p className="browser-action-error">{action.error}</p>}
       {action.screenshot && <img className="browser-action-screenshot" src={`data:image/png;base64,${action.screenshot}`} alt={`Screenshot of ${action.title || action.url}`} />}
       {action.pdf && <a className="browser-action-download" href={`data:application/pdf;base64,${action.pdf}`} download="vesper-page.pdf"><Download size={14} />Download PDF</a>}
+      {action.download_path && <div className="document-artifact-details browser-action-file">
+        <strong title={action.download_filename}>{action.download_filename}</strong>
+        <span>{downloadSize} · saved to {action.download_path}</span>
+        {canDownload && <button type="button" onClick={() => onDownload(action.download_path, action.download_filename)}><Download size={14} />Download file</button>}
+      </div>}
     </details>
   )
 }
@@ -474,19 +494,13 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, user: User) => void })
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [loginOpen, setLoginOpen] = useState(false)
-  const [typedStory, setTypedStory] = useState('')
-  const backgroundVideo = useRef<HTMLVideoElement>(null)
   const heroRef = useRef<HTMLElement>(null)
   const loginDialogRef = useRef<HTMLDialogElement>(null)
   const [prefersReducedMotion] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches)
-  const [introFinished, setIntroFinished] = useState(true)
+  const [typedStory, setTypedStory] = useState(() => prefersReducedMotion ? authStory : '')
 
   useEffect(() => {
-    if (prefersReducedMotion) {
-      backgroundVideo.current?.pause()
-      setTypedStory(authStory)
-      return
-    }
+    if (prefersReducedMotion) return
 
     let index = 0
     const timer = window.setInterval(() => {
@@ -511,8 +525,6 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, user: User) => void })
         hero.style.setProperty('--hero-exit-progress', progress.toFixed(3))
         hero.style.setProperty('--hero-exit-offset', `${-24 * progress}px`)
         hero.style.setProperty('--hero-exit-scale', `${1 - progress * 0.025}`)
-        hero.style.setProperty('--hero-art-offset', `${18 * progress}px`)
-        hero.style.setProperty('--hero-art-turn', `${32 * progress}deg`)
         hero.style.setProperty('--hero-border-hue', `${48 * progress}deg`)
       })
     }
@@ -559,16 +571,6 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, user: User) => void })
     setLoginOpen(true)
   }
 
-  function finishVideoIntro() {
-    setIntroFinished(true)
-    const video = backgroundVideo.current
-    if (!video) return
-
-    video.loop = true
-    video.currentTime = 0
-    void video.play().catch(() => setIntroFinished(true))
-  }
-
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
     setBusy(true); setError('')
@@ -607,20 +609,6 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, user: User) => void })
       </header>
 
       <section className="auth-shell landing-hero" id="home" ref={heroRef}>
-        <video
-          ref={backgroundVideo}
-          className="auth-background-video"
-          autoPlay={!prefersReducedMotion}
-          loop={introFinished}
-          muted
-          playsInline
-          onEnded={finishVideoIntro}
-          onError={() => setIntroFinished(true)}
-          aria-hidden="true"
-        >
-          <source src="/video/vesper-background.mp4" type="video/mp4" />
-        </video>
-        <div className="auth-video-scrim" aria-hidden="true" />
         <div className="landing-hero-content">
           <div className="landing-spectrum-frame">
             <section className="auth-brand landing-spectrum-content" aria-labelledby="landing-hero-title">
@@ -640,12 +628,9 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, user: User) => void })
           </div>
 
           <div className="landing-hero-artwork" aria-hidden="true">
-            <div className="landing-orbit-system">
-              <span className="landing-orbit-ring landing-orbit-ring-outer" />
-              <span className="landing-orbit-ring landing-orbit-ring-inner" />
-              <VesperLogo className="hero-orbit-logo" />
-              <span className="landing-orbit-spark landing-orbit-spark-one" />
-              <span className="landing-orbit-spark landing-orbit-spark-two" />
+            <div className="landing-scene-viewport">
+              <VesperLogo className="hero-scene-fallback" />
+              <Suspense fallback={null}><VesperHeroScene /></Suspense>
             </div>
             <div className="landing-artifact-chip landing-artifact-chip-python"><Code2 size={15} /><span>Python workspace</span></div>
             <div className="landing-artifact-chip landing-artifact-chip-research"><Globe2 size={15} /><span>Research</span></div>
@@ -859,6 +844,7 @@ function App() {
   const [attachmentError, setAttachmentError] = useState('')
   const [streaming, setStreaming] = useState(false)
   const [browserMode, setBrowserMode] = useState(false)
+  const [useSavedCredentials, setUseSavedCredentials] = useState(false)
   const [pythonPanelOpen, setPythonPanelOpen] = useState(false)
   const [pythonPanelView, setPythonPanelView] = useState<'python' | 'terminal'>('python')
   const [pythonExecutions, setPythonExecutions] = useState<PythonExecution[]>([])
@@ -881,7 +867,7 @@ function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsError, setSettingsError] = useState('')
   const [developerOpen, setDeveloperOpen] = useState(false)
-  const [settings, setSettings] = useState({ preferred_model: 'thinkingmachines/inkling-2-mini', temperature: 1, top_p: 1, max_tokens: 16384, reasoning_effort: 'medium', theme: 'light' })
+  const [settings, setSettings] = useState({ preferred_model: 'thinkingmachines/inkling-2-mini', temperature: 1, top_p: 1, max_tokens: 16384, reasoning_effort: 'medium', theme: 'light', local_browser_origins: [] as string[] })
   const [modelCatalog, setModelCatalog] = useState<ModelCatalog>({ premium_enabled: false, premium_configured: false, models: [] })
   const [modelCatalogLoading, setModelCatalogLoading] = useState(false)
   const [modelMenuOpen, setModelMenuOpen] = useState(false)
@@ -1196,6 +1182,30 @@ function App() {
       setPythonError(error instanceof Error ? error.message : 'Could not export this Python session.')
     }
   }
+  async function downloadWorkspacePath(path: string, preferredFilename = '') {
+    if (!activeId || !isConversationOwner) throw new Error('Only the conversation owner can download workspace files.')
+    const response = await api(
+      `/conversations/${activeId}/python/files/download?path=${encodeURIComponent(path)}`,
+      token,
+      { headers: {} },
+    )
+    if (!response.ok) {
+      const detail = await response.json() as { detail?: string }
+      throw new Error(detail.detail || 'Could not download this workspace file.')
+    }
+    const disposition = response.headers.get('Content-Disposition') || ''
+    const encodedFilename = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1]
+    const filename = preferredFilename || (encodedFilename
+      ? decodeURIComponent(encodedFilename)
+      : path.split(/[\\/]/).pop() || 'workspace-file')
+    const blobUrl = URL.createObjectURL(await response.blob())
+    const link = document.createElement('a')
+    link.href = blobUrl
+    link.download = filename
+    link.click()
+    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
+    return filename
+  }
   async function downloadWorkspaceFile(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!activeId || !isConversationOwner || workspaceDownloadBusy) return
@@ -1205,31 +1215,22 @@ function App() {
     setPythonError('')
     setPythonNotice('')
     try {
-      const response = await api(
-        `/conversations/${activeId}/python/files/download?path=${encodeURIComponent(path)}`,
-        token,
-        { headers: {} },
-      )
-      if (!response.ok) {
-        const detail = await response.json() as { detail?: string }
-        throw new Error(detail.detail || 'Could not download this workspace file.')
-      }
-      const disposition = response.headers.get('Content-Disposition') || ''
-      const encodedFilename = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1]
-      const filename = encodedFilename
-        ? decodeURIComponent(encodedFilename)
-        : path.split(/[\\/]/).pop() || 'workspace-file'
-      const blobUrl = URL.createObjectURL(await response.blob())
-      const link = document.createElement('a')
-      link.href = blobUrl
-      link.download = filename
-      link.click()
-      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
+      const filename = await downloadWorkspacePath(path)
       setPythonNotice(`Downloaded ${filename}.`)
     } catch (error) {
       setPythonError(error instanceof Error ? error.message : 'Could not download this workspace file.')
     } finally {
       setWorkspaceDownloadBusy(false)
+    }
+  }
+  async function downloadBrowserFile(path: string, filename: string) {
+    setPythonError('')
+    setPythonNotice('')
+    try {
+      await downloadWorkspacePath(path, filename)
+      setPythonNotice(`Downloaded ${filename}.`)
+    } catch (error) {
+      setPythonError(error instanceof Error ? error.message : 'Could not download this browser file.')
     }
   }
   async function uploadPythonFile(event: ChangeEvent<HTMLInputElement>) {
@@ -1445,6 +1446,7 @@ function App() {
     const images = pendingImages
     const documents = pendingDocuments
     const useBrowser = browserMode
+    const allowSavedCredentials = useSavedCredentials
     if ((!content && !images.length && !documents.length) || sendingRef.current) return
     const selectedModelId = conversations.find(conversation => conversation.id === activeId)?.model || settings.preferred_model
     const selectedModel = modelCatalog.models.find(model => model.id === selectedModelId)
@@ -1510,6 +1512,7 @@ function App() {
       ])
       setInput('')
       setBrowserMode(false)
+      setUseSavedCredentials(false)
       setPendingImages([])
       setPendingDocuments([])
       images.forEach(image => URL.revokeObjectURL(image.previewUrl))
@@ -1524,6 +1527,7 @@ function App() {
           attachments,
           document_ids: uploadedDocuments.map(item => item.id),
           browser_mode: useBrowser,
+          use_saved_credentials: allowSavedCredentials,
         }),
         signal: controller.signal,
       })
@@ -1694,6 +1698,8 @@ function App() {
   }
   function logout() {
     resetTerminalView()
+    setUseSavedCredentials(false)
+    setBrowserMode(false)
     pendingImages.forEach(image => URL.revokeObjectURL(image.previewUrl))
     setPendingImages([])
     setPendingDocuments([])
@@ -1748,7 +1754,7 @@ function App() {
                 : entry.type === 'execution'
                   ? <div className="python-execution-list" key={`python-${entry.execution.id}`}><PythonExecutionCell execution={entry.execution} /></div>
                   : entry.type === 'browser'
-                    ? <div className="python-execution-list" key={`browser-${entry.action.id}`}><BrowserActionCell action={entry.action} /></div>
+                    ? <div className="python-execution-list" key={`browser-${entry.action.id}`}><BrowserActionCell action={entry.action} onDownload={(path, filename) => void downloadBrowserFile(path, filename)} canDownload={isConversationOwner} /></div>
                     : <div className="python-execution-list" key={`document-${entry.asset.id}`}><DocumentArtifactCell asset={entry.asset} onDownload={downloadDocument} token={token} /></div>)}
               <div ref={bottomRef} />
             </div>}
@@ -1802,7 +1808,7 @@ function App() {
                     </form>
                     </>
                     : <p className="python-panel-notice">Only the conversation owner can run terminal commands.</p>}
-                  <p className="linux-terminal-note">Offline command console · 30-second limit · 64 KB output · files are shared with Python · download up to 20 MB from /workspace or /tmp · no interactive TTY</p>
+                  <p className="linux-terminal-note">Offline command console · 30-second limit · 64 KB output · browser downloads are shared from /uploads · files are shared with Python · download up to 20 MB from /workspace, /uploads, or /tmp · no interactive TTY</p>
                 </div>}
               {pythonError && <p className="python-panel-error" role="status">{pythonError}</p>}
               {pythonNotice && <p className="python-panel-notice" role="status">{pythonNotice}</p>}
@@ -1906,6 +1912,10 @@ function App() {
               </div>
               <button type="button" className={`attach-button python-toggle ${pythonPanelOpen ? 'active' : ''}`} onClick={() => void togglePythonPanel()} title="Python session controls" aria-label="Python session controls" aria-expanded={pythonPanelOpen}><Code2 size={17} /></button>
               <button type="button" className={`attach-button browser-toggle ${browserMode ? 'active' : ''}`} onClick={() => setBrowserMode(mode => !mode)} title="Use the browser for the next message" aria-label="Use browser for the next message" aria-pressed={browserMode} disabled={streaming}><Globe2 size={16} /><span className="browser-toggle-label">Browser</span></button>
+              <label className={`saved-credential-toggle ${useSavedCredentials ? 'active' : ''}`} title="Allow saved credentials for an explicitly requested login in this message">
+                <input type="checkbox" checked={useSavedCredentials} onChange={event => setUseSavedCredentials(event.target.checked)} disabled={streaming} />
+                <LockKeyhole size={14} /><span>Saved login</span>
+              </label>
               <input ref={imageInputRef} className="file-input-hidden" type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple onChange={handleImageSelection} />
               <input ref={textInputRef} className="file-input-hidden" type="file" accept=".txt,.md,.py,.js,.ts,.tsx,.json,.csv" onChange={handleTextSelection} />
               <input ref={documentInputRef} className="file-input-hidden" type="file" accept=".docx,.xlsx,.pptx,.pdf,.geojson,.gpkg,.zip,.csv,.tif,.tiff" multiple onChange={handleDocumentSelection} />
@@ -1928,6 +1938,11 @@ function App() {
             <label>Top P <span>{settings.top_p}</span><input type="range" min="0" max="1" step="0.05" value={settings.top_p} onChange={e => setSettings(v => ({ ...v, top_p: Number(e.target.value) }))} /></label>
             <label>Maximum tokens<input type="number" min="1" max="16384" value={settings.max_tokens} onChange={e => setSettings(v => ({ ...v, max_tokens: Number(e.target.value) }))} /></label>
             <label>Reasoning effort<select value={settings.reasoning_effort} onChange={e => setSettings(v => ({ ...v, reasoning_effort: e.target.value }))}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
+            <BrowserAccessSettings
+              token={token}
+              localOrigins={settings.local_browser_origins}
+              onLocalOriginsChange={local_browser_origins => setSettings(current => ({ ...current, local_browser_origins }))}
+            />
             {settingsError && <p className="settings-error" role="alert">{settingsError}</p>}
             <button className="primary-button" onClick={async () => { if (await saveSettings()) setSettingsOpen(false) }}>Save settings</button>
           </section>

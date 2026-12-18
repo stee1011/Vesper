@@ -1,9 +1,25 @@
+import asyncio
+import base64
+import os
+import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
 
-from browser_worker import _authorize, validate_public_url
+from browser_worker import (
+    ActionRequest,
+    _authorize,
+    BrowserSession,
+    _download_payload,
+    _download_url_payload,
+    _page_origin,
+    _page_text,
+    _rewrite_local_url,
+    _validate_browser_url,
+    browser_action,
+    validate_public_url,
+)
 
 
 class BrowserWorkerPolicyTests(unittest.TestCase):
@@ -25,6 +41,30 @@ class BrowserWorkerPolicyTests(unittest.TestCase):
         ):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 validate_public_url(url)
+
+    def test_localhost_access_requires_an_exact_approved_origin(self):
+        with self.assertRaisesRegex(ValueError, "approved in Settings"):
+            _validate_browser_url("http://localhost:5000/login", set())
+
+        _validate_browser_url(
+            "http://127.0.0.1:5000/login",
+            {"http://localhost:5000"},
+        )
+        self.assertEqual(
+            _rewrite_local_url("http://127.0.0.1:5000/login?next=%2F"),
+            "http://host.docker.internal:5000/login?next=%2F",
+        )
+        self.assertEqual(
+            _page_origin("http://host.docker.internal:5000/login"),
+            "http://localhost:5000",
+        )
+
+    def test_localhost_allowlist_does_not_grant_other_private_hosts(self):
+        with self.assertRaises(ValueError):
+            _validate_browser_url(
+                "http://192.168.1.10:5000/",
+                {"http://localhost:5000"},
+            )
 
     def test_blocks_public_hostnames_that_resolve_to_private_addresses(self):
         private_record = (
@@ -54,6 +94,202 @@ class BrowserWorkerPolicyTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as raised:
                 _authorize("Bearer wrong")
         self.assertEqual(raised.exception.status_code, 401)
+
+    def test_accepts_download_action(self):
+        request = ActionRequest(
+            session_id="a" * 32,
+            action="download",
+            selector="a.download",
+        )
+
+        self.assertEqual(request.action, "download")
+
+    def test_validates_saved_credential_action_payload(self):
+        request = ActionRequest(
+            session_id="a" * 32,
+            action="fill_saved_credential",
+            selector="#password",
+            credential_origin="http://localhost:5000",
+            credential_field="password",
+            credential_value="private-value",
+            allowed_local_origins=["http://localhost:5000"],
+        )
+
+        self.assertEqual(request.credential_value, "private-value")
+
+    def test_saved_credential_fill_never_returns_page_text(self):
+        class FakeLocator:
+            first = None
+
+            def __init__(self):
+                self.first = self
+                self.value = ""
+
+            async def fill(self, value, **_kwargs):
+                self.value = value
+
+        class FakePage:
+            url = "http://localhost:5000/login"
+
+            def __init__(self):
+                self.input = FakeLocator()
+
+            def locator(self, _selector):
+                return self.input
+
+        page = FakePage()
+        session = BrowserSession(
+            context=None,
+            page=page,
+            allowed_local_origins={"http://localhost:5000"},
+        )
+        request = ActionRequest(
+            session_id="b" * 32,
+            action="fill_saved_credential",
+            selector="#password",
+            allowed_local_origins=["http://localhost:5000"],
+            credential_origin="http://localhost:5000",
+            credential_field="password",
+            credential_value="private-password",
+        )
+
+        async def get_session(*_args):
+            return session
+
+        with (
+            patch("browser_worker._authorize"),
+            patch("browser_worker._get_session", new=AsyncMock(side_effect=get_session)),
+        ):
+            result = asyncio.run(browser_action(request, authorization="Bearer worker-token"))
+
+        self.assertEqual(page.input.value, "private-password")
+        self.assertEqual(result["text"], "")
+        self.assertNotIn("private-password", str(result))
+
+    def test_saved_login_redacts_page_text_and_blocks_screenshots(self):
+        class FakeLocator:
+            async def inner_text(self, **_kwargs):
+                return "Password was private-password"
+
+        class FakePage:
+            url = "http://localhost:5000/account"
+
+            def locator(self, _selector):
+                return FakeLocator()
+
+        page = FakePage()
+        session = BrowserSession(
+            context=None,
+            page=page,
+            allowed_local_origins={"http://localhost:5000"},
+            secret_values={"private-password"},
+        )
+        request = ActionRequest(
+            session_id="c" * 32,
+            action="screenshot",
+            allowed_local_origins=["http://localhost:5000"],
+        )
+
+        self.assertEqual(
+            asyncio.run(_page_text(page, session.secret_values)),
+            "Password was [redacted]",
+        )
+
+        async def get_session(*_args):
+            return session
+
+        with (
+            patch("browser_worker._authorize"),
+            patch("browser_worker._get_session", new=AsyncMock(side_effect=get_session)),
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                asyncio.run(browser_action(request, authorization="Bearer worker-token"))
+
+        self.assertEqual(raised.exception.status_code, 403)
+        self.assertNotIn("private-password", raised.exception.detail)
+
+    def test_download_payload_is_encoded_and_limited(self):
+        class FakeDownload:
+            suggested_filename = "dataset.csv"
+
+            def __init__(self, path):
+                self._path = path
+
+            async def failure(self):
+                return None
+
+            async def path(self):
+                return self._path
+
+        with tempfile.NamedTemporaryFile(delete=False) as file:
+            file.write(b"name,value\none,1\n")
+            path = file.name
+        try:
+            result = asyncio.run(_download_payload(FakeDownload(path)))
+        finally:
+            os.unlink(path)
+
+        self.assertEqual(result["filename"], "dataset.csv")
+        self.assertEqual(result["media_type"], "text/csv")
+        self.assertEqual(base64.b64decode(result["data"]), b"name,value\none,1\n")
+        self.assertEqual(result["size"], 17)
+
+    def test_direct_inline_dataset_url_can_be_downloaded(self):
+        class FakePage:
+            url = "https://example.com/dataset.csv"
+
+            def on(self, event, callback):
+                self.callback = callback
+
+            def remove_listener(self, event, callback):
+                if callback is not self.callback:
+                    raise AssertionError("The download listener was not removed.")
+
+            async def goto(self, url, **_kwargs):
+                self.url = url
+
+            async def evaluate(self, _script, _limit):
+                content = b"a,b\n1,2\n"
+                return {
+                    "data": base64.b64encode(content).decode("ascii"),
+                    "media_type": "text/csv; charset=utf-8",
+                    "size": len(content),
+                }
+
+        result = asyncio.run(
+            _download_url_payload(FakePage(), "https://example.com/dataset.csv")
+        )
+
+        self.assertEqual(result["filename"], "dataset.csv")
+        self.assertEqual(result["media_type"], "text/csv")
+        self.assertEqual(base64.b64decode(result["data"]), b"a,b\n1,2\n")
+
+    def test_rejects_downloads_over_the_configured_limit(self):
+        class FakeDownload:
+            suggested_filename = "large.bin"
+
+            def __init__(self, path):
+                self._path = path
+
+            async def failure(self):
+                return None
+
+            async def path(self):
+                return self._path
+
+        with tempfile.NamedTemporaryFile(delete=False) as file:
+            file.write(b"12345")
+            path = file.name
+        try:
+            with (
+                patch("browser_worker.MAX_BROWSER_DOWNLOAD_BYTES", 4),
+                self.assertRaises(HTTPException) as raised,
+            ):
+                asyncio.run(_download_payload(FakeDownload(path)))
+        finally:
+            os.unlink(path)
+
+        self.assertEqual(raised.exception.status_code, 413)
 
 
 if __name__ == "__main__":

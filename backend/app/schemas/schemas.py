@@ -5,6 +5,7 @@ import re
 from typing import Literal
 from urllib.parse import urlsplit
 from pydantic import BaseModel, EmailStr, Field, SecretStr, ValidationInfo, field_validator, model_validator
+from ..core.browser_security import normalize_browser_origin, normalize_local_browser_origins
 
 
 class RegisterRequest(BaseModel):
@@ -261,6 +262,7 @@ class MessageCreate(BaseModel):
     attachments: list[ImageAttachmentCreate] = Field(default_factory=list, max_length=4)
     document_ids: list[str] = Field(default_factory=list, max_length=4)
     browser_mode: bool = False
+    use_saved_credentials: bool = False
 
     @model_validator(mode="after")
     def validate_content_or_attachment(self) -> "MessageCreate":
@@ -288,6 +290,7 @@ class SettingsResponse(BaseModel):
     max_tokens: int
     reasoning_effort: str
     theme: str
+    local_browser_origins: list[str]
 
     model_config = {"from_attributes": True}
 
@@ -299,6 +302,41 @@ class SettingsUpdate(BaseModel):
     max_tokens: int | None = Field(default=None, ge=1, le=16384)
     reasoning_effort: str | None = Field(default=None, pattern="^(low|medium|high)$")
     theme: str | None = Field(default=None, pattern="^(light|dark)$")
+    local_browser_origins: list[str] | None = Field(default=None, max_length=20)
+
+    @field_validator("local_browser_origins")
+    @classmethod
+    def validate_local_browser_origins(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        return normalize_local_browser_origins(value)
+
+
+class BrowserCredentialCreate(BaseModel):
+    origin: str = Field(min_length=1, max_length=500)
+    label: str = Field(min_length=1, max_length=120)
+    username: SecretStr = Field(min_length=1, max_length=512)
+    password: SecretStr = Field(min_length=1, max_length=2048)
+
+    @field_validator("origin")
+    @classmethod
+    def validate_origin(cls, value: str) -> str:
+        return normalize_browser_origin(value)
+
+    @field_validator("label")
+    @classmethod
+    def trim_label(cls, value: str) -> str:
+        label = value.strip()
+        if not label:
+            raise ValueError("Credential label cannot be blank.")
+        return label
+
+
+class BrowserCredentialResponse(BaseModel):
+    id: int
+    origin: str
+    label: str
+    created_at: datetime
 
 
 class PremiumUnlockRequest(BaseModel):

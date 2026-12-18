@@ -16,6 +16,8 @@ services:
       - ./backend/.env
     environment:
       HOME: /tmp
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "127.0.0.1:${BROWSER_WORKER_PORT:-8765}:8765"
     restart: unless-stopped

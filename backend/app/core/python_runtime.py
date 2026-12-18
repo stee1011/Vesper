@@ -545,9 +545,9 @@ class PythonKernelManager:
                 if requested_path.startswith("/")
                 else posixpath.join(session.terminal_cwd, requested_path)
             )
-            allowed_roots = ("/workspace", "/tmp")
+            allowed_roots = ("/workspace", "/uploads", "/tmp")
             if not any(path.startswith(f"{root}/") for root in allowed_roots):
-                raise ValueError("Downloads are limited to files under /workspace or /tmp.")
+                raise ValueError("Downloads are limited to files under /workspace, /uploads, or /tmp.")
 
             read_script = """
 import os
@@ -556,7 +556,7 @@ import sys
 
 requested_path = sys.argv[1]
 max_size = int(sys.argv[2])
-roots = ("/workspace", "/tmp")
+roots = ("/workspace", "/uploads", "/tmp")
 resolved_path = os.path.realpath(requested_path)
 if not any(os.path.commonpath((root, resolved_path)) == root for root in roots):
     print("WORKSPACE_FILE_ERROR:File path resolves outside /workspace or /tmp.", file=sys.stderr)
@@ -768,7 +768,8 @@ finally:
     ) -> str:
         session = self.get_session(user_id, conversation_id)
         safe_name = filename.replace("\\", "/").rsplit("/", 1)[-1]
-        if not safe_name or len(safe_name) > 200:
+        safe_name = "".join(character for character in safe_name if character.isprintable()).strip(" .")
+        if not safe_name or safe_name in {".", ".."} or len(safe_name) > 200:
             raise ValueError("Filename must be between 1 and 200 characters")
         helper = self._create_upload_helper(session.upload_volume)
         try:

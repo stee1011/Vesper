@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     premium_access_code: str = ""
     developer_email: str = ""
     model_key_encryption_key: str = ""
+    browser_credential_encryption_key: str = ""
     jwt_secret: str = "change-me-in-production"
     jwt_algorithm: str = "HS256"
     access_token_minutes: int = 10080
