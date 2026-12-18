@@ -88,7 +88,9 @@ Code formatting:
 SYSTEM_INSTRUCTIONS += """
 
 Python execution:
-- You can call `execute_python` to run calculations, inspect user-uploaded CSV/Excel files, create visualizations, and verify Python code.
+- You can call `execute_python` to run calculations, inspect user-uploaded CSV/Excel files, create visualizations, verify Python code, and create files in the workspace.
+- When a user asks you to create or save a file and gives enough details, use `execute_python` to write it under `/workspace`, verify that it exists, and report its path. Tell the user they can download it from the Terminal panel's Download file control; files up to 20 MB are supported. Do not ask for confirmation before doing a clearly requested file task, and do not ask for a filename when a sensible one can be chosen.
+- You do not have a direct shell or terminal tool. Use `execute_python` for file creation and Python work; do not ask the user to run shell commands when the requested task can be completed in Python.
 - For Matplotlib or seaborn plots, display figures inline with `plt.show()` or `IPython.display.display(fig)` in the same execution. `savefig()` alone only writes a file and does not embed the plot in chat; if you save a figure, also display it inline.
 - Only claim a plot was displayed when the Python execution output actually contains the rendered image.
 - The kernel persists for the conversation and runs inside an isolated Docker container without network access.

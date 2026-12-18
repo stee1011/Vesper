@@ -4,6 +4,7 @@ import logging
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import nbformat
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
@@ -14,7 +15,11 @@ from sqlalchemy.orm import Session as DbSession
 
 from ..core.config import expand_cors_origins, settings
 from ..core.dependencies import get_current_user
-from ..core.python_runtime import PythonRuntimeUnavailable, python_kernel_manager
+from ..core.python_runtime import (
+    PythonRuntimeUnavailable,
+    WorkspaceFileTooLarge,
+    python_kernel_manager,
+)
 from ..models.database import Conversation, PythonExecution, User, engine, get_db
 
 router = APIRouter()
@@ -111,6 +116,38 @@ async def upload_python_file(
     except ValueError as error:
         raise HTTPException(status_code=413, detail=str(error)) from error
     return {"filename": filename, "path": path}
+
+
+@router.get("/conversations/{conversation_id}/python/files/download")
+async def download_python_file(
+    conversation_id: int,
+    path: str,
+    db: DbSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    _owned_conversation(db, conversation_id, user)
+    try:
+        filename, content = await asyncio.to_thread(
+            python_kernel_manager.read_workspace_file,
+            user.id,
+            conversation_id,
+            path,
+        )
+    except PythonRuntimeUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except WorkspaceFileTooLarge as error:
+        raise HTTPException(status_code=413, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    return Response(
+        content=content,
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename, safe='')}",
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.get("/conversations/{conversation_id}/python/notebook")
@@ -235,11 +272,47 @@ async def python_websocket(
                         "type": "runtime_error",
                         "message": "Python execution is available to Vesper's AI only.",
                     })
-                elif action in {"interrupt", "restart", "cleanup"} and user_id != owner_id:
+                elif action in {"interrupt", "restart", "cleanup", "terminal"} and user_id != owner_id:
                     await websocket.send_json({
                         "type": "runtime_error",
                         "message": "Only the conversation owner can manage its Python session.",
                     })
+                elif action == "terminal":
+                    request_id = message.get("request_id")
+                    command = message.get("command")
+                    if not isinstance(request_id, str) or not isinstance(command, str):
+                        await websocket.send_json({
+                            "type": "runtime_error",
+                            "message": "Terminal requests need a request ID and command.",
+                        })
+                        continue
+                    await websocket.send_json({
+                        "type": "terminal_started",
+                        "request_id": request_id,
+                        "command": command,
+                    })
+                    try:
+                        output = await asyncio.to_thread(
+                            python_kernel_manager.execute_terminal_command,
+                            owner_id,
+                            conversation_id,
+                            command,
+                        )
+                        await websocket.send_json({
+                            "type": "terminal_output",
+                            "request_id": request_id,
+                            **output,
+                        })
+                    except (PythonRuntimeUnavailable, ValueError) as error:
+                        await websocket.send_json({
+                            "type": "terminal_output",
+                            "request_id": request_id,
+                            "stdout": "",
+                            "stderr": str(error),
+                            "exit_code": 2,
+                            "timed_out": False,
+                            "truncated": False,
+                        })
                 elif action == "interrupt":
                     try:
                         await asyncio.to_thread(

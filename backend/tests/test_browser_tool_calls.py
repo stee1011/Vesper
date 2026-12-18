@@ -144,7 +144,10 @@ class BrowserToolCallTests(unittest.TestCase):
             for tool in client.requests[0]["tools"]
         }
         self.assertIn("Python panel's Upload data", tools_by_name["execute_python"]["description"])
+        self.assertIn("creating files under /workspace", tools_by_name["execute_python"]["description"])
+        self.assertIn("workspace has no internet access", tools_by_name["execute_python"]["description"])
         self.assertNotIn("/uploads/", tools_by_name["execute_python"]["description"])
+        self.assertIn("Do not ask for confirmation before doing a clearly requested file task", client.requests[0]["messages"][0]["content"])
         self.assertIn("document_id shown in the attached-document context", tools_by_name["qgis_geospatial"]["description"])
         self.assertIn(
             "Files attached through Files & maps are not automatically available inside the Python kernel.",

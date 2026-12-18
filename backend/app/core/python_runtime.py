@@ -1,7 +1,9 @@
 import base64
 import hashlib
 import json
+import posixpath
 import secrets
+import shlex
 import socket
 import tarfile
 import threading
@@ -19,6 +21,8 @@ from .config import settings
 MAX_OUTPUT_SIZE = 1_000_000
 MAX_EXECUTION_OUTPUT_SIZE = 2_000_000
 MAX_SESSION_UPLOAD_SIZE = 100 * 1024 * 1024
+MAX_WORKSPACE_DOWNLOAD_SIZE = 20 * 1024 * 1024
+MAX_TERMINAL_COMMAND_LENGTH = 4_000
 KERNEL_PORTS = {
     "shell_port": 20000,
     "iopub_port": 20001,
@@ -47,6 +51,10 @@ class PythonRuntimeUnavailable(RuntimeError):
     pass
 
 
+class WorkspaceFileTooLarge(ValueError):
+    pass
+
+
 @dataclass
 class KernelSession:
     key: str
@@ -58,6 +66,7 @@ class KernelSession:
     connection_info: dict[str, Any]
     lock: threading.Lock = field(default_factory=threading.Lock)
     last_used: float = field(default_factory=time.time)
+    terminal_cwd: str = "/workspace"
 
 
 class PythonKernelManager:
@@ -445,6 +454,161 @@ class PythonKernelManager:
         }
         self.publish(user_id, conversation_id, {"type": "complete", **result})
         return result
+
+    @staticmethod
+    def _terminal_path_allowed(path: str) -> bool:
+        return any(
+            path == root or path.startswith(f"{root}/")
+            for root in ("/workspace", "/uploads", "/tmp")
+        )
+
+    def execute_terminal_command(
+        self, user_id: int, conversation_id: int, command: str
+    ) -> dict[str, Any]:
+        if not isinstance(command, str) or not command.strip():
+            raise ValueError("Enter a Linux command to run.")
+        if len(command) > MAX_TERMINAL_COMMAND_LENGTH:
+            raise ValueError("Terminal commands are limited to 4,000 characters.")
+        if any(character in command for character in ("\x00", "\r", "\n")):
+            raise ValueError("Enter one terminal command per line.")
+        try:
+            arguments = shlex.split(command)
+        except ValueError as error:
+            raise ValueError(f"Could not parse terminal command: {error}") from error
+        if not arguments:
+            raise ValueError("Enter a Linux command to run.")
+
+        session = self.get_session(user_id, conversation_id)
+        with session.lock:
+            if arguments[0] == "cd":
+                if len(arguments) > 2:
+                    raise ValueError("Use cd with zero or one directory argument.")
+                target = arguments[1] if len(arguments) == 2 else "/workspace"
+                path = posixpath.normpath(
+                    target if target.startswith("/") else posixpath.join(session.terminal_cwd, target)
+                )
+                if not self._terminal_path_allowed(path):
+                    raise ValueError("The terminal can change directories only within /workspace, /uploads, or /tmp.")
+                check = session.container.exec_run(
+                    ["test", "-d", path],
+                    user="10001:10001",
+                    workdir=session.terminal_cwd,
+                )
+                if check.exit_code != 0:
+                    raise ValueError(f"No such directory: {target}")
+                session.terminal_cwd = path
+                self._touch_session(session)
+                return {
+                    "stdout": f"{path}\n",
+                    "stderr": "",
+                    "exit_code": 0,
+                    "timed_out": False,
+                    "truncated": False,
+                    "cwd": path,
+                }
+
+            encoded_command = base64.urlsafe_b64encode(command.encode("utf-8")).decode("ascii")
+            result = session.container.exec_run(
+                ["python", "/usr/local/bin/vesper-terminal-runner.py", encoded_command],
+                user="10001:10001",
+                workdir=session.terminal_cwd,
+                demux=True,
+            )
+            stdout = result.output[0] if isinstance(result.output, tuple) else result.output
+            if result.exit_code != 0 or not stdout:
+                raise PythonRuntimeUnavailable("The Linux terminal command could not start.")
+            try:
+                output = json.loads(stdout.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as error:
+                raise PythonRuntimeUnavailable("The Linux terminal returned an invalid response.") from error
+            if not isinstance(output, dict):
+                raise PythonRuntimeUnavailable("The Linux terminal returned an invalid response.")
+            output["cwd"] = session.terminal_cwd
+            self._touch_session(session)
+            return output
+
+    def read_workspace_file(
+        self, user_id: int, conversation_id: int, requested_path: str
+    ) -> tuple[str, bytes]:
+        if (
+            not isinstance(requested_path, str)
+            or not requested_path
+            or len(requested_path) > 4_096
+            or "\x00" in requested_path
+        ):
+            raise ValueError("Enter a valid workspace file path.")
+
+        session = self.get_session(user_id, conversation_id)
+        with session.lock:
+            path = posixpath.normpath(
+                requested_path
+                if requested_path.startswith("/")
+                else posixpath.join(session.terminal_cwd, requested_path)
+            )
+            allowed_roots = ("/workspace", "/tmp")
+            if not any(path.startswith(f"{root}/") for root in allowed_roots):
+                raise ValueError("Downloads are limited to files under /workspace or /tmp.")
+
+            read_script = """
+import os
+import stat
+import sys
+
+requested_path = sys.argv[1]
+max_size = int(sys.argv[2])
+roots = ("/workspace", "/tmp")
+resolved_path = os.path.realpath(requested_path)
+if not any(os.path.commonpath((root, resolved_path)) == root for root in roots):
+    print("WORKSPACE_FILE_ERROR:File path resolves outside /workspace or /tmp.", file=sys.stderr)
+    sys.exit(2)
+try:
+    descriptor = os.open(requested_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+except OSError as error:
+    print(f"WORKSPACE_FILE_ERROR:Could not open file: {error.strerror}.", file=sys.stderr)
+    sys.exit(2)
+try:
+    info = os.fstat(descriptor)
+    if not stat.S_ISREG(info.st_mode):
+        print("WORKSPACE_FILE_ERROR:Choose a regular file, not a directory or special file.", file=sys.stderr)
+        sys.exit(2)
+    if info.st_size > max_size:
+        print("WORKSPACE_FILE_TOO_LARGE:Files larger than 20 MB cannot be downloaded.", file=sys.stderr)
+        sys.exit(2)
+    with os.fdopen(descriptor, "rb", closefd=False) as file:
+        content = file.read(max_size + 1)
+    if len(content) > max_size:
+        print("WORKSPACE_FILE_TOO_LARGE:File grew beyond the 20 MB download limit.", file=sys.stderr)
+        sys.exit(2)
+    sys.stdout.buffer.write(content)
+finally:
+    os.close(descriptor)
+"""
+            result = session.container.exec_run(
+                [
+                    "python",
+                    "-c",
+                    read_script,
+                    path,
+                    str(MAX_WORKSPACE_DOWNLOAD_SIZE),
+                ],
+                user="10001:10001",
+                workdir="/workspace",
+                demux=True,
+            )
+            stdout = result.output[0] if isinstance(result.output, tuple) else result.output
+            stderr = result.output[1] if isinstance(result.output, tuple) else b""
+            if result.exit_code != 0:
+                message = (stderr or b"").decode("utf-8", errors="replace").strip()
+                if message.startswith("WORKSPACE_FILE_TOO_LARGE:"):
+                    raise WorkspaceFileTooLarge(message.split(":", 1)[1])
+                if message.startswith("WORKSPACE_FILE_ERROR:"):
+                    raise ValueError(message.split(":", 1)[1])
+                raise PythonRuntimeUnavailable("The workspace file could not be read.")
+            content = stdout or b""
+            if len(content) > MAX_WORKSPACE_DOWNLOAD_SIZE:
+                raise PythonRuntimeUnavailable("The workspace file exceeded the download size limit.")
+            self._touch_session(session)
+            return posixpath.basename(path), content
 
     def interrupt(self, user_id: int, conversation_id: int) -> None:
         key = self._session_key(user_id, conversation_id)

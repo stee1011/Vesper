@@ -566,7 +566,7 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                 "type": "function",
                 "function": {
                     "name": "execute_python",
-                    "description": "Run Python in this conversation's persistent, isolated Jupyter kernel. Use for calculations, data analysis, CSV/Excel inspection, and plots. Files attached through Files & maps are not available in the kernel; use the Python panel's Upload data action and the exact returned path before reading an uploaded file.",
+                    "description": "Run Python in this conversation's persistent, isolated Jupyter kernel. Use for calculations, data analysis, CSV/Excel inspection, plots, and creating files under /workspace for the owner to download from the Terminal panel. The workspace has no internet access and this is not a shell. Files attached through Files & maps are not available in the kernel; use the Python panel's Upload data action and the exact returned path before reading an uploaded file.",
                     "parameters": {
                         "type": "object",
                         "properties": {"code": {"type": "string", "description": "Python code to execute"}},

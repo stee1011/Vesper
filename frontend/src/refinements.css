@@ -741,6 +741,30 @@
   color: #77716c;
 }
 
+.python-panel-tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 8px;
+  padding-bottom: 7px;
+  border-bottom: 1px solid #e8e1da;
+}
+
+.python-panel-tabs button {
+  min-height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #77716c;
+  font-size: 11px;
+}
+
+.python-panel-tabs button.active {
+  background: var(--vesper-sand);
+  color: var(--vesper-brown-dark);
+  font-weight: 600;
+}
+
 .python-panel-tools {
   flex-wrap: wrap;
   margin-top: 8px;
@@ -760,6 +784,112 @@
 }
 
 .python-panel-tools button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.linux-terminal {
+  display: grid;
+  gap: 8px;
+}
+
+.linux-terminal-history {
+  max-height: 220px;
+  min-height: 100px;
+  overflow: auto;
+  padding: 10px;
+  border-radius: 7px;
+  background: #262320;
+  color: #f3eee8;
+  font: 11px/1.5 "Roboto Mono", monospace;
+}
+
+.linux-terminal-empty,
+.linux-terminal-note {
+  margin: 0;
+  color: #8a837c;
+  font-size: 10px;
+}
+
+.linux-terminal-entry + .linux-terminal-entry {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid #48433e;
+}
+
+.linux-terminal-entry > code {
+  display: block;
+  color: #c9dfa8;
+  overflow-wrap: anywhere;
+}
+
+.linux-terminal-entry pre {
+  margin: 4px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: #f3eee8;
+  font: inherit;
+}
+
+.linux-terminal-entry pre.is-stderr {
+  color: #ffb4a9;
+}
+
+.linux-terminal-entry small {
+  color: #aaa198;
+  font: 10px/1.4 "Roboto Mono", monospace;
+}
+
+.linux-terminal-form,
+.linux-terminal-download {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.linux-terminal-form label,
+.linux-terminal-download label {
+  color: var(--vesper-brown-dark);
+  font: 11px/1.4 "Roboto Mono", monospace;
+  white-space: nowrap;
+}
+
+.linux-terminal-form input,
+.linux-terminal-download input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 9px;
+  border: 1px solid #ded5cc;
+  border-radius: 6px;
+  background: #fff;
+  color: #302b27;
+  font: 11px "Roboto Mono", monospace;
+}
+
+.linux-terminal-form button,
+.linux-terminal-download button {
+  display: grid;
+  place-items: center;
+  min-width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--vesper-brown);
+  color: #fff;
+  font-size: 10px;
+}
+
+.linux-terminal-download button {
+  display: inline-flex;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 9px;
+  white-space: nowrap;
+}
+
+.linux-terminal-form button:disabled,
+.linux-terminal-download button:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
@@ -2620,6 +2750,9 @@ html[data-theme="dark"] .document-artifact-details > strong,
 html[data-theme="dark"] .document-artifact-details > button,
 html[data-theme="dark"] .python-panel-heading strong,
 html[data-theme="dark"] .python-panel-notice,
+html[data-theme="dark"] .python-panel-tabs button.active,
+html[data-theme="dark"] .linux-terminal-form label,
+html[data-theme="dark"] .linux-terminal-download label,
 html[data-theme="dark"] .python-execution-cell > summary {
   color: var(--chat-title);
 }
@@ -2639,6 +2772,9 @@ html[data-theme="dark"] .python-image-output {
 }
 
 html[data-theme="dark"] .python-panel-tools button,
+html[data-theme="dark"] .python-panel-tabs button.active,
+html[data-theme="dark"] .linux-terminal-form input,
+html[data-theme="dark"] .linux-terminal-download input,
 html[data-theme="dark"] .document-artifact-details > button,
 html[data-theme="dark"] .settings-modal select,
 html[data-theme="dark"] .settings-modal input:not([type="range"]),
@@ -2664,6 +2800,18 @@ html[data-theme="dark"] .python-stream.is-stderr,
 html[data-theme="dark"] .python-traceback {
   background: #352522;
   color: #ffb4a9;
+}
+
+html[data-theme="dark"] .python-panel-tabs {
+  border-color: var(--chat-line);
+}
+
+html[data-theme="dark"] .python-panel-tabs button {
+  color: var(--chat-muted);
+}
+
+html[data-theme="dark"] .python-panel-tabs button.active {
+  background: var(--chat-accent-soft);
 }
 
 html[data-theme="dark"] .auth-shell {

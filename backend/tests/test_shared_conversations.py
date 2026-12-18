@@ -86,6 +86,35 @@ class SharedConversationAccessTests(unittest.TestCase):
             with self.assertRaises(HTTPException):
                 _owned_conversation(self.db, self.conversation.id, self.visitor)
 
+    def test_shared_users_cannot_download_workspace_files(self):
+        manager = python_routes.python_kernel_manager
+        with (
+            patch.object(settings, "share_conversations_across_users", True),
+            patch.object(manager, "read_workspace_file") as read_workspace_file,
+            self.assertRaises(HTTPException),
+        ):
+            asyncio.run(python_routes.download_python_file(
+                self.conversation.id,
+                "/workspace/report.csv",
+                self.db,
+                self.visitor,
+            ))
+
+        read_workspace_file.assert_not_called()
+
+    def test_owner_downloads_workspace_file_as_attachment(self):
+        manager = python_routes.python_kernel_manager
+        with patch.object(manager, "read_workspace_file", return_value=("report.csv", b"a,b\n1,2\n")):
+            response = asyncio.run(python_routes.download_python_file(
+                self.conversation.id,
+                "/workspace/report.csv",
+                self.db,
+                self.owner,
+            ))
+
+        self.assertEqual(response.body, b"a,b\n1,2\n")
+        self.assertEqual(response.headers["content-disposition"], "attachment; filename*=UTF-8''report.csv")
+
     def test_shared_users_cannot_edit_or_delete_messages(self):
         message = Message(
             conversation_id=self.conversation.id,
@@ -111,6 +140,7 @@ class SharedConversationAccessTests(unittest.TestCase):
                 self.messages = [
                     {"action": "authenticate", "token": token},
                     {"action": "restart"},
+                    {"action": "terminal", "request_id": "terminal-id", "command": "whoami"},
                 ]
                 self.sent = []
 
@@ -136,6 +166,7 @@ class SharedConversationAccessTests(unittest.TestCase):
             patch.object(kernel_manager, "subscribe") as subscribe,
             patch.object(kernel_manager, "unsubscribe") as unsubscribe,
             patch.object(kernel_manager, "restart") as restart,
+            patch.object(kernel_manager, "execute_terminal_command") as terminal,
         ):
             asyncio.run(python_routes.python_websocket(websocket, self.conversation.id))
 
@@ -144,6 +175,7 @@ class SharedConversationAccessTests(unittest.TestCase):
         unsubscribe.assert_called_once()
         self.assertEqual(unsubscribe.call_args.args[:2], (self.owner.id, self.conversation.id))
         restart.assert_not_called()
+        terminal.assert_not_called()
         self.assertIn(
             "Only the conversation owner can manage its Python session.",
             [message.get("message") for message in websocket.sent],

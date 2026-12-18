@@ -29,6 +29,7 @@ type PendingDocument = { id: string; file: File }
 type Message = { id: number; role: 'user' | 'assistant'; content: string; reasoning_content: string; status: string; created_at: string; activity?: string; attachments?: ImageAttachment[] }
 type PythonOutput = { output_type: string; name?: string; text?: string; data?: Record<string, unknown>; ename?: string; evalue?: string; traceback?: string[] }
 type PythonExecution = { id: string; code: string; source: string; status: string; outputs: PythonOutput[]; error: string; created_at: string }
+type TerminalEntry = { id: string; command: string; cwd: string; stdout: string; stderr: string; exit_code?: number; timed_out?: boolean; truncated?: boolean; running: boolean }
 type BrowserAction = { id: string; message_id: number; action: string; status: string; url: string; title: string; text: string; error: string; screenshot: string; pdf: string; created_at: string }
 type DocumentArtifact = { id: string; conversation_id: number; message_id: number | null; filename: string; media_type: string; size: number; kind: 'upload' | 'generated' | 'converted' | 'map'; created_at: string }
 type ChatTimelineEntry =
@@ -69,7 +70,6 @@ async function copyCodeToClipboard(text: string) {
       // Fall back to the selection-based copy path when clipboard permissions are unavailable.
     }
   }
-
   const textarea = document.createElement('textarea')
   textarea.value = text
   textarea.setAttribute('readonly', '')
@@ -659,7 +659,14 @@ function App() {
   const [streaming, setStreaming] = useState(false)
   const [browserMode, setBrowserMode] = useState(false)
   const [pythonPanelOpen, setPythonPanelOpen] = useState(false)
+  const [pythonPanelView, setPythonPanelView] = useState<'python' | 'terminal'>('python')
   const [pythonExecutions, setPythonExecutions] = useState<PythonExecution[]>([])
+  const [terminalEntries, setTerminalEntries] = useState<TerminalEntry[]>([])
+  const [terminalInput, setTerminalInput] = useState('')
+  const [terminalCwd, setTerminalCwd] = useState('/workspace')
+  const [terminalBusy, setTerminalBusy] = useState(false)
+  const [workspaceDownloadPath, setWorkspaceDownloadPath] = useState('')
+  const [workspaceDownloadBusy, setWorkspaceDownloadBusy] = useState(false)
   const [browserActions, setBrowserActions] = useState<BrowserAction[]>([])
   const [documentAssets, setDocumentAssets] = useState<DocumentArtifact[]>([])
   const [documentActivity, setDocumentActivity] = useState('')
@@ -693,6 +700,7 @@ function App() {
   const documentInputRef = useRef<HTMLInputElement>(null)
   const pythonFileInputRef = useRef<HTMLInputElement>(null)
   const pythonSocketRef = useRef<WebSocket | null>(null)
+  const terminalCwdRef = useRef('/workspace')
   const shouldAutoScrollRef = useRef(true)
   const sendingRef = useRef(false)
   const temporaryMessageId = useRef(-1)
@@ -749,11 +757,20 @@ function App() {
     socket.onclose = () => {
       if (!cancelled) {
         setPythonConnected(false)
+        setTerminalBusy(false)
+        setTerminalEntries(current => current.map(item => item.running
+          ? { ...item, stderr: 'Terminal disconnected before the command finished.', exit_code: 2, running: false }
+          : item))
         setPythonError(current => current || 'Python session disconnected. Check the backend and reconnect.')
         pythonSocketRef.current = null
       }
     }
-    socket.onerror = () => { if (!cancelled) setPythonError('Python session connection failed. Check the backend and Docker Engine.') }
+    socket.onerror = () => {
+      if (!cancelled) {
+        setTerminalBusy(false)
+        setPythonError('Python session connection failed. Check the backend and Docker Engine.')
+      }
+    }
     socket.onmessage = event => {
       const update = JSON.parse(event.data) as {
         type: string
@@ -766,6 +783,14 @@ function App() {
         outputs?: PythonOutput[]
         error?: string
         message?: string
+        request_id?: string
+        command?: string
+        stdout?: string
+        stderr?: string
+        exit_code?: number
+        timed_out?: boolean
+        truncated?: boolean
+        cwd?: string
       }
       if (update.type === 'authenticated') {
         if (!cancelled) setPythonConnected(true)
@@ -798,12 +823,51 @@ function App() {
         })
       } else if (update.type === 'runtime_error') {
         setPythonError(update.message || 'Python execution failed.')
+        setTerminalBusy(false)
+        setTerminalEntries(current => current.map(item => item.running
+          ? { ...item, stderr: update.message || 'Terminal request failed.', exit_code: 2, running: false }
+          : item))
+      } else if (update.type === 'terminal_started' && update.request_id && update.command !== undefined) {
+        setTerminalEntries(current => current.some(item => item.id === update.request_id)
+          ? current.map(item => item.id === update.request_id ? { ...item, running: true } : item)
+          : [...current, {
+            id: update.request_id!,
+            command: update.command!,
+            cwd: terminalCwdRef.current,
+            stdout: '',
+            stderr: '',
+            running: true,
+          }])
+      } else if (update.type === 'terminal_output' && update.request_id) {
+        setTerminalEntries(current => current.map(item => item.id === update.request_id
+          ? {
+            ...item,
+            stdout: update.stdout || '',
+            stderr: update.stderr || '',
+            exit_code: update.exit_code,
+            timed_out: update.timed_out,
+            truncated: update.truncated,
+            running: false,
+          }
+          : item))
+        if (update.cwd) {
+          terminalCwdRef.current = update.cwd
+          setTerminalCwd(update.cwd)
+        }
+        setTerminalBusy(false)
       } else if (update.type === 'restarted') {
         setPythonError('')
         setPythonNotice('Python kernel restarted; variables were cleared.')
       } else if (update.type === 'cleaned') {
         setPythonError('')
         setPythonNotice('Python kernel and uploaded files were removed.')
+        setTerminalEntries([])
+        setTerminalInput('')
+        setTerminalBusy(false)
+        setWorkspaceDownloadPath('')
+        setWorkspaceDownloadBusy(false)
+        terminalCwdRef.current = '/workspace'
+        setTerminalCwd('/workspace')
       }
     }
     return () => {
@@ -865,6 +929,7 @@ function App() {
   async function openConversation(id: number) {
     shouldAutoScrollRef.current = true
     setModelMenuOpen(false)
+    resetTerminalView()
     setPythonExecutions([])
     setBrowserActions([])
     setDocumentAssets([])
@@ -886,6 +951,35 @@ function App() {
     setPythonNotice('')
     socket.send(JSON.stringify({ action }))
   }
+  function resetTerminalView() {
+    setTerminalEntries([])
+    setTerminalInput('')
+    terminalCwdRef.current = '/workspace'
+    setTerminalCwd('/workspace')
+    setTerminalBusy(false)
+    setWorkspaceDownloadPath('')
+    setWorkspaceDownloadBusy(false)
+  }
+  function sendTerminalCommand(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const command = terminalInput.trim()
+    if (!command || terminalBusy || !isConversationOwner) return
+    const socket = pythonSocketRef.current
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      setPythonError('Python workspace is not connected yet. Try again in a moment.')
+      return
+    }
+    setPythonError('')
+    setPythonNotice('')
+    setTerminalInput('')
+    setTerminalBusy(true)
+    const requestId = crypto.randomUUID()
+    setTerminalEntries(current => [
+      ...current,
+      { id: requestId, command, cwd: terminalCwdRef.current, stdout: '', stderr: '', running: true },
+    ])
+    socket.send(JSON.stringify({ action: 'terminal', request_id: requestId, command }))
+  }
   async function exportPythonNotebook() {
     if (!activeId) return
     try {
@@ -899,6 +993,42 @@ function App() {
       URL.revokeObjectURL(blobUrl)
     } catch (error) {
       setPythonError(error instanceof Error ? error.message : 'Could not export this Python session.')
+    }
+  }
+  async function downloadWorkspaceFile(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!activeId || !isConversationOwner || workspaceDownloadBusy) return
+    const path = workspaceDownloadPath.trim()
+    if (!path) return
+    setWorkspaceDownloadBusy(true)
+    setPythonError('')
+    setPythonNotice('')
+    try {
+      const response = await api(
+        `/conversations/${activeId}/python/files/download?path=${encodeURIComponent(path)}`,
+        token,
+        { headers: {} },
+      )
+      if (!response.ok) {
+        const detail = await response.json() as { detail?: string }
+        throw new Error(detail.detail || 'Could not download this workspace file.')
+      }
+      const disposition = response.headers.get('Content-Disposition') || ''
+      const encodedFilename = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1]
+      const filename = encodedFilename
+        ? decodeURIComponent(encodedFilename)
+        : path.split(/[\\/]/).pop() || 'workspace-file'
+      const blobUrl = URL.createObjectURL(await response.blob())
+      const link = document.createElement('a')
+      link.href = blobUrl
+      link.download = filename
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
+      setPythonNotice(`Downloaded ${filename}.`)
+    } catch (error) {
+      setPythonError(error instanceof Error ? error.message : 'Could not download this workspace file.')
+    } finally {
+      setWorkspaceDownloadBusy(false)
     }
   }
   async function uploadPythonFile(event: ChangeEvent<HTMLInputElement>) {
@@ -951,6 +1081,7 @@ function App() {
     if (!res.ok) return
     const conversation = await res.json()
     shouldAutoScrollRef.current = true
+    resetTerminalView()
     setPythonExecutions([])
     setBrowserActions([])
     setDocumentAssets([])
@@ -971,6 +1102,7 @@ function App() {
     await api(`/conversations/${id}`, token, { method: 'DELETE' })
     setConversations(v => v.filter(c => c.id !== id))
     if (activeId === id) {
+      resetTerminalView()
       setActiveId(null)
       setMessages([])
       setPythonExecutions([])
@@ -1360,6 +1492,7 @@ function App() {
     }
   }
   function logout() {
+    resetTerminalView()
     pendingImages.forEach(image => URL.revokeObjectURL(image.previewUrl))
     setPendingImages([])
     setPendingDocuments([])
@@ -1421,20 +1554,55 @@ function App() {
         </section>
         <div className="composer-wrap">
           {pythonPanelOpen && (
-            <section className="python-panel" aria-label="Python execution">
+            <section className="python-panel" aria-label="Python and Linux workspace">
               <div className="python-panel-heading">
-                <div><strong>Python session</strong><small>{pythonConnected ? 'Connected · Vesper runs code on your behalf' : 'Connecting to isolated kernel…'}</small></div>
+                <div><strong>Python workspace</strong><small>{pythonConnected ? 'Connected · internet access disabled' : 'Connecting to isolated workspace…'}</small></div>
                 <button type="button" aria-label="Close Python panel" onClick={() => setPythonPanelOpen(false)}><X size={16} /></button>
               </div>
-              <div className="python-panel-tools">
-                {isConversationOwner && <>
-                  <button type="button" onClick={() => sendPythonAction('interrupt')} disabled={!pythonConnected}><Square size={13} />Interrupt</button>
-                  <button type="button" onClick={() => sendPythonAction('restart')} disabled={!pythonConnected}><RotateCcw size={13} />Restart</button>
-                  <button type="button" onClick={() => { if (window.confirm('Remove this kernel session and its uploaded files?')) sendPythonAction('cleanup') }} disabled={!pythonConnected}><Trash2 size={13} />Delete session</button>
-                  <button type="button" onClick={() => pythonFileInputRef.current?.click()} disabled={!activeId || pythonFileBusy}><Upload size={13} />{pythonFileBusy ? 'Uploading…' : 'Upload data'}</button>
-                </>}
-                <button type="button" onClick={() => void exportPythonNotebook()} disabled={!activeId}><Download size={13} />Export notebook</button>
+              <div className="python-panel-tabs" role="tablist" aria-label="Workspace view">
+                <button type="button" role="tab" aria-selected={pythonPanelView === 'python'} className={pythonPanelView === 'python' ? 'active' : ''} onClick={() => setPythonPanelView('python')}>Python</button>
+                <button type="button" role="tab" aria-selected={pythonPanelView === 'terminal'} className={pythonPanelView === 'terminal' ? 'active' : ''} onClick={() => setPythonPanelView('terminal')}>Terminal</button>
               </div>
+              {pythonPanelView === 'python'
+                ? <div className="python-panel-tools">
+                  {isConversationOwner && <>
+                    <button type="button" onClick={() => sendPythonAction('interrupt')} disabled={!pythonConnected}><Square size={13} />Interrupt</button>
+                    <button type="button" onClick={() => sendPythonAction('restart')} disabled={!pythonConnected}><RotateCcw size={13} />Restart</button>
+                    <button type="button" onClick={() => { if (window.confirm('Remove this kernel session and its uploaded files?')) sendPythonAction('cleanup') }} disabled={!pythonConnected}><Trash2 size={13} />Delete session</button>
+                    <button type="button" onClick={() => pythonFileInputRef.current?.click()} disabled={!activeId || pythonFileBusy}><Upload size={13} />{pythonFileBusy ? 'Uploading…' : 'Upload data'}</button>
+                  </>}
+                  <button type="button" onClick={() => void exportPythonNotebook()} disabled={!activeId}><Download size={13} />Export notebook</button>
+                </div>
+                : <div className="linux-terminal">
+                  <div className="linux-terminal-history" role="log" aria-live="polite">
+                    {terminalEntries.length === 0 && <p className="linux-terminal-empty">Offline Linux workspace · commands run in the isolated Python container.</p>}
+                    {terminalEntries.map(entry => (
+                      <div className="linux-terminal-entry" key={entry.id}>
+                        <code>{entry.cwd} $ {entry.command}</code>
+                        {entry.stdout && <pre>{entry.stdout}</pre>}
+                        {entry.stderr && <pre className="is-stderr">{entry.stderr}</pre>}
+                        {entry.running
+                          ? <small>Running…</small>
+                          : <small>{entry.timed_out ? 'Stopped at the 30 second limit' : `Exit code ${entry.exit_code ?? 0}`}{entry.truncated ? ' · output truncated at 64 KB' : ''}</small>}
+                      </div>
+                    ))}
+                  </div>
+                  {isConversationOwner
+                    ? <>
+                    <form className="linux-terminal-form" onSubmit={sendTerminalCommand}>
+                      <label htmlFor="linux-terminal-input">{terminalCwd} $</label>
+                      <input id="linux-terminal-input" value={terminalInput} onChange={event => setTerminalInput(event.target.value)} placeholder={pythonConnected ? 'Enter a command (offline)' : 'Connecting…'} disabled={!pythonConnected || terminalBusy} autoComplete="off" />
+                      <button type="submit" aria-label="Run terminal command" disabled={!pythonConnected || terminalBusy || !terminalInput.trim()}>{terminalBusy ? 'Running…' : <Send size={14} />}</button>
+                    </form>
+                    <form className="linux-terminal-download" onSubmit={event => void downloadWorkspaceFile(event)}>
+                      <label htmlFor="workspace-download-path">Download file</label>
+                      <input id="workspace-download-path" value={workspaceDownloadPath} onChange={event => setWorkspaceDownloadPath(event.target.value)} placeholder="relative/path or /workspace/file" disabled={!pythonConnected || workspaceDownloadBusy} />
+                      <button type="submit" disabled={!pythonConnected || workspaceDownloadBusy || !workspaceDownloadPath.trim()}><Download size={13} />{workspaceDownloadBusy ? 'Preparing…' : 'Download'}</button>
+                    </form>
+                    </>
+                    : <p className="python-panel-notice">Only the conversation owner can run terminal commands.</p>}
+                  <p className="linux-terminal-note">Offline command console · 30-second limit · 64 KB output · files are shared with Python · download up to 20 MB from /workspace or /tmp · no interactive TTY</p>
+                </div>}
               {pythonError && <p className="python-panel-error" role="status">{pythonError}</p>}
               {pythonNotice && <p className="python-panel-notice" role="status">{pythonNotice}</p>}
               {isConversationOwner && <input ref={pythonFileInputRef} className="file-input-hidden" type="file" accept=".csv,.xls,.xlsx" onChange={event => void uploadPythonFile(event)} />}

@@ -11,6 +11,7 @@ RUN pip install --no-cache-dir statsmodels==0.15.0
 RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin kernel
 RUN mkdir -p /workspace /uploads && chown -R 10001:10001 /workspace /uploads
 COPY kernel_entrypoint.py /usr/local/bin/vesper-kernel-entrypoint.py
+COPY terminal_runner.py /usr/local/bin/vesper-terminal-runner.py
 USER 10001:10001
 
 CMD ["python", "/usr/local/bin/vesper-kernel-entrypoint.py"]
