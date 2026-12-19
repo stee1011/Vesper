@@ -94,7 +94,16 @@ class DocumentToolCallTests(unittest.TestCase):
             db.commit()
             client = FakeModelClient()
             slides = [
-                {"title": "Build a balanced plate", "bullets": ["Add vegetables", "Choose whole grains"]},
+                {
+                    "title": "Build a balanced plate",
+                    "bullets": ["Add vegetables", "Choose whole grains"],
+                    "chart": {
+                        "title": "Daily balance",
+                        "kind": "bar",
+                        "categories": ["Plants", "Grains"],
+                        "series": [{"name": "Target", "values": [5, 3]}],
+                    },
+                },
                 {"title": "Make it practical", "bullets": ["Plan meals", "Drink water"]},
             ]
 
@@ -102,7 +111,12 @@ class DocumentToolCallTests(unittest.TestCase):
                 client.requests.append(kwargs["json"])
                 response = FakeModelResponse(
                     "generate_document",
-                    {"format": "pptx", "title": "Healthy eating", "slides": slides},
+                    {
+                        "format": "pptx",
+                        "title": "Healthy eating",
+                        "theme": "forest",
+                        "slides": slides,
+                    },
                 ) if len(client.requests) == 1 else FakeModelResponse()
                 return FakeStream(response)
 
@@ -138,7 +152,19 @@ class DocumentToolCallTests(unittest.TestCase):
             events, generate = asyncio.run(consume_response())
 
         self.assertEqual(generate.call_args.args[2]["format"], "pptx")
+        self.assertEqual(generate.call_args.args[2]["theme"], "forest")
         self.assertEqual(generate.call_args.args[2]["slides"], slides)
+        chart_schema = client.requests[0]["tools"]
+        document_tool = next(
+            tool["function"]
+            for tool in chart_schema
+            if tool["function"]["name"] == "generate_document"
+        )
+        self.assertIn("theme", document_tool["parameters"]["properties"])
+        self.assertIn(
+            "chart",
+            document_tool["parameters"]["properties"]["slides"]["items"]["properties"],
+        )
         self.assertIn("Healthy-eating.pptx", events)
         self.assertIn("event: done", events)
         engine.dispose()
@@ -303,6 +329,7 @@ class DocumentToolCallTests(unittest.TestCase):
             {tool["function"]["name"] for tool in client.requests[0]["tools"]},
             {
                 "execute_python",
+                "execute_r",
                 "browser_action",
                 "generate_document",
                 "convert_document",

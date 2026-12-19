@@ -84,6 +84,7 @@ class PythonExecution(Base):
     code: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(20))
     source: Mapped[str] = mapped_column(String(20), default="assistant", server_default="assistant")
+    language: Mapped[str] = mapped_column(String(20), default="python", server_default="python")
     outputs: Mapped[str] = mapped_column(Text, default="[]")
     error: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
@@ -200,6 +201,10 @@ with engine.begin() as connection:
     if "source" not in columns:
         connection.execute(text(
             "ALTER TABLE python_executions ADD COLUMN source VARCHAR(20) NOT NULL DEFAULT 'legacy'"
+        ))
+    if "language" not in columns:
+        connection.execute(text(
+            "ALTER TABLE python_executions ADD COLUMN language VARCHAR(20) NOT NULL DEFAULT 'python'"
         ))
     browser_columns = {
         column["name"] for column in inspect(connection).get_columns("browser_actions")

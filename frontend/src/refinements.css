@@ -169,6 +169,111 @@
   background: #fff;
 }
 
+.zoomable-image-trigger {
+  display: block;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  text-align: inherit;
+  cursor: zoom-in;
+}
+
+.zoomable-image-trigger:focus-visible {
+  outline: 2px solid var(--chat-accent);
+  outline-offset: 3px;
+}
+
+.image-lightbox {
+  position: fixed;
+  z-index: 10000;
+  inset: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 12px;
+  padding: 14px;
+  background: rgba(15, 17, 20, 0.94);
+  color: #fff;
+}
+
+.image-lightbox-toolbar,
+.image-lightbox-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.image-lightbox-toolbar {
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.image-lightbox-title {
+  overflow: hidden;
+  color: rgba(255, 255, 255, 0.82);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.image-lightbox-controls {
+  flex: none;
+}
+
+.image-lightbox-controls button {
+  display: inline-grid;
+  min-width: 36px;
+  height: 36px;
+  place-items: center;
+  padding: 0 9px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+
+.image-lightbox-controls button:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.image-lightbox-controls span {
+  min-width: 42px;
+  color: rgba(255, 255, 255, 0.82);
+  font-size: 12px;
+  text-align: center;
+}
+
+.image-lightbox-viewport {
+  display: grid;
+  min-height: 0;
+  overflow: hidden;
+  place-items: center;
+  touch-action: none;
+}
+
+.image-lightbox-viewport.can-pan {
+  cursor: grab;
+}
+
+.image-lightbox-viewport.can-pan:active {
+  cursor: grabbing;
+}
+
+.image-lightbox-image {
+  display: block;
+  max-width: min(96vw, 1800px);
+  max-height: calc(100vh - 92px);
+  object-fit: contain;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
 .auth-shell {
   background: #fff;
 }
@@ -1040,6 +1145,7 @@
 
 .python-image-output {
   display: block;
+  width: auto;
   max-width: 100%;
   max-height: 560px;
   margin: 8px auto;
@@ -2446,6 +2552,17 @@
   object-fit: cover;
 }
 
+.pending-image .zoomable-image-trigger {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border-radius: 9px;
+}
+
+.pending-image .zoomable-image-trigger img {
+  display: block;
+}
+
 .pending-image span {
   overflow: hidden;
   color: var(--chat-text);
@@ -2557,6 +2674,10 @@
   max-width: min(360px, 100%);
   max-height: 320px;
   object-fit: contain;
+}
+
+.message-attachments .zoomable-image-trigger {
+  max-width: 100%;
 }
 
 .message-attachments figcaption {
@@ -3126,9 +3247,9 @@ html[data-theme="dark"] .app-shell textarea:focus-visible {
 }
 
 .welcome-logo {
-  width: 56px;
-  height: 56px;
-  margin: 0 auto 18px;
+  width: 88px;
+  height: 88px;
+  margin: 0 auto 16px;
 }
 
 .landing-page {
@@ -4037,7 +4158,7 @@ html[data-theme="dark"] .app-shell textarea:focus-visible {
   animation: landing-dialog-enter 240ms cubic-bezier(0.2, 0.75, 0.25, 1) both;
 }
 
-.landing-login-dialog .auth-card {
+.landing-login-dialog .auth-card:not(.lamp-login-form) {
   width: 100%;
   max-width: none;
   height: auto;
@@ -4206,5 +4327,765 @@ html[data-theme="dark"] .app-shell textarea:focus-visible {
 
   .landing-spectrum-frame {
     filter: none;
+  }
+}
+
+.landing-login-dialog {
+  width: min(980px, calc(100vw - 32px));
+  max-width: none;
+  max-height: min(92vh, 780px);
+  overflow: auto;
+}
+
+.lamp-login-room {
+  position: relative;
+  display: grid;
+  width: 100%;
+  min-height: 570px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  overflow: hidden;
+  border-radius: 24px;
+  color: #fff;
+  font-family: Outfit, Roboto, sans-serif;
+  isolation: isolate;
+  background: transparent;
+}
+
+.lamp-room-light {
+  position: absolute;
+  z-index: -1;
+  top: -30%;
+  left: -8%;
+  width: min(1000px, 100vw);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  opacity: 0;
+  pointer-events: none;
+  background: radial-gradient(circle, rgba(255, 220, 100, 0.18), rgba(255, 214, 0, 0.06) 34%, transparent 70%);
+  transform: scale(0.5);
+  transition: opacity 800ms ease, transform 800ms ease;
+}
+
+.lamp-login-room.is-on .lamp-room-light {
+  opacity: 1;
+  transform: scale(1.35);
+}
+
+.lamp-fireflies {
+  position: fixed;
+  z-index: 4;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.lamp-firefly {
+  position: absolute;
+  border-radius: 50%;
+  background: #ffea00;
+  box-shadow: 0 0 10px 3px rgba(255, 234, 0, 0.9), 0 0 20px rgba(255, 179, 0, 0.6);
+  animation: lamp-firefly-move var(--duration) ease-in-out var(--delay) infinite alternate;
+}
+
+@keyframes lamp-firefly-move {
+  0% { transform: translate(var(--x1), var(--y1)); opacity: 0.45; }
+  25% { transform: translate(var(--x2), var(--y2)); opacity: 1; }
+  50% { transform: translate(var(--x3), var(--y3)); opacity: 0.65; }
+  75% { transform: translate(var(--x4), var(--y4)); opacity: 1; }
+  100% { transform: translate(var(--x5), var(--y5)); opacity: 0.5; }
+}
+
+.lamp-side {
+  position: relative;
+  z-index: 5;
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: center;
+  padding: 28px 0 28px 18px;
+}
+
+.lamp-container {
+  position: relative;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transform: scale(1.1);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.lamp-head {
+  position: relative;
+  z-index: 6;
+  width: 140px;
+  height: 50px;
+  border-bottom: 2px solid #050505;
+  border-radius: 140px 140px 4px 4px;
+  background: #151515;
+  box-shadow: inset 0 2px 5px rgba(255, 255, 255, 0.1), 0 10px 20px rgba(0, 0, 0, 0.9);
+  transition: box-shadow 400ms ease;
+}
+
+.is-on .lamp-head {
+  box-shadow: inset 0 -3px 10px rgba(255, 220, 150, 0.4), inset 0 2px 5px rgba(255, 255, 255, 0.1);
+}
+
+.lamp-glow {
+  position: absolute;
+  z-index: 5;
+  top: 40px;
+  width: 90px;
+  height: 20px;
+  border-radius: 50%;
+  opacity: 0;
+  pointer-events: none;
+  background: #fff;
+  box-shadow: 0 0 40px 20px rgba(255, 230, 150, 0.9), 0 0 80px 40px rgba(255, 200, 100, 0.6);
+  transition: opacity 400ms ease-in-out;
+}
+
+.is-on .lamp-glow {
+  opacity: 1;
+}
+
+.lamp-beam {
+  position: absolute;
+  z-index: 3;
+  top: 45px;
+  left: 50%;
+  width: 500px;
+  height: 350px;
+  opacity: 0;
+  pointer-events: none;
+  clip-path: polygon(40% 0, 60% 0, 100% 100%, 0 100%);
+  background: linear-gradient(to bottom, rgba(255, 230, 140, 0.8), rgba(255, 200, 80, 0.2) 60%, transparent);
+  filter: blur(8px);
+  transform: translateX(-50%);
+  transition: opacity 400ms ease-in-out;
+}
+
+.is-on .lamp-beam {
+  opacity: 1;
+}
+
+.lamp-stem {
+  position: relative;
+  z-index: 4;
+  width: 6px;
+  height: 290px;
+  background: linear-gradient(to right, #050505, #2a2a2a 50%, #050505);
+  transition: background 400ms ease, box-shadow 400ms ease;
+}
+
+.is-on .lamp-stem {
+  background: linear-gradient(to right, #050505, #2a2010 50%, #050505);
+  box-shadow: 0 0 10px rgba(255, 200, 100, 0.15);
+}
+
+.lamp-base {
+  position: relative;
+  z-index: 5;
+  width: 100px;
+  height: 16px;
+  border-bottom: 2px solid #050505;
+  border-radius: 30px 30px 4px 4px;
+  background: #151515;
+  box-shadow: inset 0 2px 5px rgba(255, 255, 255, 0.1), 0 10px 20px rgba(0, 0, 0, 0.9);
+  transition: box-shadow 400ms ease;
+}
+
+.is-on .lamp-base {
+  box-shadow: inset 0 2px 6px rgba(255, 220, 150, 0.3), 0 10px 20px rgba(0, 0, 0, 0.9);
+}
+
+.lamp-desk-surface {
+  position: absolute;
+  z-index: 1;
+  bottom: -40px;
+  width: 550px;
+  height: 100px;
+  border-radius: 50%;
+  opacity: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse at center, rgba(255, 220, 120, 0.25), rgba(255, 180, 50, 0.05) 50%, transparent 70%);
+  transition: opacity 400ms ease-in-out;
+}
+
+.is-on .lamp-desk-surface {
+  opacity: 1;
+}
+
+.lamp-string-svg {
+  position: absolute;
+  z-index: 5;
+  top: 45px;
+  left: calc(50% + 55px);
+  width: 2px;
+  height: 2px;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.lamp-string-svg path {
+  fill: none;
+  stroke: #aaa;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.lamp-string-handle {
+  position: absolute;
+  z-index: 7;
+  top: 125px;
+  left: calc(50% + 49px);
+  width: 10px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: linear-gradient(to bottom, #ebd17a, #aa8529);
+  box-shadow: inset 0 2px 3px rgba(255, 255, 255, 0.5), 0 3px 5px rgba(0, 0, 0, 0.7);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  transition: transform 350ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.lamp-string-handle.is-dragging {
+  cursor: grabbing;
+  transition: none;
+}
+
+.lamp-string-handle:focus-visible {
+  outline: 2px solid #ffdc64;
+  outline-offset: 6px;
+}
+
+.lamp-prompt {
+  position: absolute;
+  z-index: 6;
+  top: 13%;
+  left: 18%;
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  gap: 8px;
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 13px;
+  font-weight: 500;
+  pointer-events: none;
+  transform: translateX(-50%);
+  transition: opacity 500ms ease, transform 500ms ease;
+}
+
+.lamp-prompt i {
+  width: 2px;
+  height: 32px;
+  background: linear-gradient(to bottom, currentColor, transparent);
+  animation: lamp-prompt-arrow 2s infinite;
+}
+
+.lamp-prompt.is-hidden {
+  opacity: 0;
+  transform: translate(-50%, -20px);
+}
+
+@keyframes lamp-prompt-arrow {
+  50% { transform: translateY(10px); }
+}
+
+.lamp-login-form {
+  position: relative;
+  z-index: 10;
+  width: min(100%, 440px);
+  max-width: 440px;
+  height: auto;
+  min-height: 470px;
+  margin: 0 auto;
+  padding: 42px 44px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 24px;
+  background: rgba(255, 255, 255, 0.05);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 19px;
+  opacity: 0;
+  pointer-events: none;
+  filter: blur(10px);
+  transform: translateX(50px);
+  transition: opacity 600ms ease, transform 600ms cubic-bezier(0.2, 0.8, 0.2, 1), filter 600ms ease;
+}
+
+.lamp-login-room.is-on .lamp-login-form {
+  opacity: 1;
+  pointer-events: auto;
+  filter: blur(0);
+  transform: translateX(0);
+  transition-delay: 200ms;
+}
+
+.lamp-login-form .glass-line {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.3), transparent);
+}
+
+.lamp-login-form .login-heading {
+  margin: 0 0 4px;
+  text-align: center;
+}
+
+.lamp-login-form .login-heading h2 {
+  margin: 0 0 8px;
+  color: #fff;
+  font-size: 32px;
+  font-weight: 700;
+  letter-spacing: -0.035em;
+}
+
+.lamp-login-form .login-heading p {
+  margin: 0;
+  color: #aaa;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.lamp-login-form .lamp-inputs {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  margin: 0;
+}
+
+.lamp-login-form .lamp-inputs .input-wrap {
+  position: relative;
+  display: block;
+  margin: 0;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 400;
+}
+
+.lamp-login-form .input-wrap input {
+  width: 100%;
+  height: auto;
+  min-height: 52px;
+  padding: 14px 16px 14px 48px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 16px;
+  outline: none;
+  background: rgba(0, 0, 0, 0.4);
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.5);
+  color: #fff;
+  font-size: 15px;
+  transition: border-color 300ms ease, box-shadow 300ms ease, background-color 300ms ease;
+}
+
+.lamp-login-form .input-wrap input:focus {
+  border-color: rgba(255, 220, 100, 0.45);
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.5), 0 0 0 3px rgba(255, 220, 100, 0.06);
+}
+
+.lamp-login-form .input-wrap input::placeholder {
+  color: #888;
+}
+
+.lamp-login-form .input-icon {
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+  left: 16px;
+  width: 20px;
+  height: 20px;
+  opacity: 0.8;
+  pointer-events: none;
+  transform: translateY(-50%);
+}
+
+.lamp-login-form .user-icon::before {
+  position: absolute;
+  top: 1px;
+  left: 4px;
+  width: 7px;
+  height: 7px;
+  border: 2px solid #888;
+  border-radius: 50%;
+  content: "";
+}
+
+.lamp-login-form .user-icon::after {
+  position: absolute;
+  bottom: 1px;
+  left: 1px;
+  width: 13px;
+  height: 8px;
+  border: 2px solid #888;
+  border-bottom: 0;
+  border-radius: 9px 9px 0 0;
+  content: "";
+}
+
+.lamp-login-form .mail-icon::before {
+  position: absolute;
+  inset: 3px 1px;
+  border: 2px solid #888;
+  border-radius: 3px;
+  content: "";
+}
+
+.lamp-login-form .mail-icon::after {
+  position: absolute;
+  top: 1px;
+  left: 5px;
+  width: 9px;
+  height: 9px;
+  border-bottom: 2px solid #888;
+  border-left: 2px solid #888;
+  content: "";
+  transform: rotate(-45deg);
+}
+
+.lamp-login-form .lock-icon::before {
+  position: absolute;
+  bottom: 1px;
+  left: 2px;
+  width: 12px;
+  height: 10px;
+  border: 2px solid #888;
+  border-radius: 3px;
+  content: "";
+}
+
+.lamp-login-form .lock-icon::after {
+  position: absolute;
+  top: 0;
+  left: 4px;
+  width: 8px;
+  height: 9px;
+  border: 2px solid #888;
+  border-bottom: 0;
+  border-radius: 8px 8px 0 0;
+  content: "";
+}
+
+.lamp-login-form .sign-in {
+  width: 100%;
+  min-height: 52px;
+  margin-top: 2px;
+  padding: 14px 16px;
+  border: 0;
+  border-radius: 16px;
+  background: #ffd600;
+  color: #000;
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 200ms ease, background-color 300ms ease, box-shadow 300ms ease;
+}
+
+.lamp-login-form .sign-in:hover:not(:disabled) {
+  background: #ffdc64;
+  box-shadow: 0 0 20px rgba(255, 220, 100, 0.4);
+  transform: scale(1.02);
+}
+
+.lamp-login-form .sign-in:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.lamp-login-form .sign-in:disabled {
+  cursor: wait;
+  opacity: 0.72;
+}
+
+.lamp-login-form .divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+}
+
+.lamp-login-form .divider span {
+  height: 1px;
+  flex: 1;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.lamp-login-form .divider b {
+  color: #888;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.lamp-login-form .socials {
+  display: flex;
+  gap: 12px;
+}
+
+.lamp-login-form .social-btn {
+  display: flex;
+  min-width: 0;
+  min-height: 48px;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.05);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: transform 200ms ease, background-color 300ms ease;
+}
+
+.lamp-login-form .social-btn:hover {
+  background: rgba(255, 255, 255, 0.15);
+  transform: scale(1.03);
+}
+
+.lamp-login-form .social-btn:active {
+  transform: scale(0.98);
+}
+
+.lamp-login-form .google-icon {
+  display: grid;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  place-items: center;
+  color: #4285f4;
+  font-family: Arial, sans-serif;
+  font-size: 19px;
+  font-weight: 700;
+}
+
+.lamp-login-form .github-icon {
+  color: #fff;
+  font-size: 18px;
+}
+
+.lamp-auth-message {
+  padding: 9px 11px;
+  border: 1px solid rgba(255, 123, 108, 0.28);
+  border-radius: 8px;
+  background: rgba(172, 49, 40, 0.2);
+  color: #ffd0ca;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.lamp-auth-message.is-note {
+  border-color: rgba(255, 220, 100, 0.25);
+  background: rgba(255, 220, 100, 0.1);
+  color: #ffe9a8;
+}
+
+.lamp-auth-switch {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 0;
+  color: #aaa;
+  font-size: 12px;
+}
+
+.lamp-auth-switch button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #ffdc64;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.lamp-auth-switch button:hover {
+  text-decoration: underline;
+}
+
+.lamp-dialog-close {
+  position: absolute;
+  z-index: 30;
+  top: 14px;
+  right: 14px;
+  border-color: rgba(255, 255, 255, 0.24);
+  background: rgba(0, 0, 0, 0.35);
+  color: #fff;
+}
+
+.lamp-dialog-close:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.lamp-login-form :is(button, input):focus-visible {
+  outline: 2px solid #ffdc64;
+  outline-offset: 3px;
+}
+
+@media (max-width: 900px) {
+  .landing-login-dialog {
+    width: min(560px, calc(100vw - 24px));
+    max-height: 94vh;
+  }
+
+  .lamp-login-room {
+    min-height: 0;
+    grid-template-columns: minmax(0, 1fr);
+    overflow-y: auto;
+  }
+
+  .lamp-side {
+    min-height: 390px;
+    padding: 36px 0 20px;
+  }
+
+  .lamp-container {
+    transform: scale(0.9);
+  }
+
+  .lamp-prompt {
+    top: 8%;
+    left: 50%;
+  }
+
+  .lamp-login-form {
+    grid-column: 1;
+    min-height: 0;
+    margin: 0 auto 22px;
+    padding: 34px;
+    transform: translateY(36px);
+  }
+
+  .lamp-login-room.is-on .lamp-login-form {
+    transform: translateY(0);
+  }
+}
+
+@media (max-width: 480px) {
+  .landing-login-dialog {
+    width: calc(100vw - 20px);
+    max-height: 94vh;
+  }
+
+  .lamp-login-room {
+    border-radius: 18px;
+  }
+
+  .lamp-side {
+    min-height: 340px;
+  }
+
+  .lamp-container {
+    transform: scale(0.78);
+  }
+
+  .lamp-login-form {
+    padding: 30px 22px;
+  }
+
+  .lamp-login-form .login-heading h2 {
+    font-size: 28px;
+  }
+
+  .lamp-login-form .socials {
+    gap: 8px;
+  }
+}
+
+@media (max-height: 650px) and (min-width: 901px) {
+  .lamp-login-room {
+    min-height: 520px;
+  }
+
+  .lamp-container {
+    transform: scale(0.86);
+  }
+
+  .lamp-login-form {
+    min-height: 0;
+    padding: 28px 34px;
+    gap: 14px;
+  }
+
+  .lamp-login-form .login-heading h2 {
+    font-size: 28px;
+  }
+
+  .lamp-login-form .input-wrap input {
+    min-height: 46px;
+    padding-top: 11px;
+    padding-bottom: 11px;
+  }
+
+  .lamp-login-form .sign-in {
+    min-height: 46px;
+    padding-top: 11px;
+    padding-bottom: 11px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lamp-login-room *,
+  .lamp-login-room *::before,
+  .lamp-login-room *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@property --composer-border-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@keyframes composer-border-spin {
+  to { --composer-border-angle: 360deg; }
+}
+
+html .app-shell .composer {
+  --composer-border-angle: 0deg;
+  border: 2px solid transparent;
+  background:
+    linear-gradient(var(--chat-surface), var(--chat-surface)) padding-box,
+    conic-gradient(
+      from var(--composer-border-angle),
+      transparent 0deg 34deg,
+      #00eeff 54deg 112deg,
+      transparent 132deg 214deg,
+      #ff00bb 234deg 292deg,
+      transparent 312deg 360deg
+    ) border-box;
+  animation: composer-border-spin 6s linear infinite;
+}
+
+html .app-shell .composer:focus-within {
+  border-color: transparent;
+  box-shadow:
+    0 9px 28px rgba(62, 43, 30, 0.09),
+    0 0 0 1px rgba(0, 238, 255, 0.16),
+    0 0 20px rgba(255, 0, 187, 0.12);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html .app-shell .composer {
+    animation: none;
   }
 }

@@ -20,8 +20,8 @@ from .config import settings
 
 MAX_OUTPUT_SIZE = 1_000_000
 MAX_EXECUTION_OUTPUT_SIZE = 2_000_000
-MAX_SESSION_UPLOAD_SIZE = 100 * 1024 * 1024
-MAX_WORKSPACE_DOWNLOAD_SIZE = 20 * 1024 * 1024
+MAX_SESSION_UPLOAD_SIZE = 128 * 1024 * 1024
+MAX_WORKSPACE_DOWNLOAD_SIZE = 128 * 1024 * 1024
 MAX_TERMINAL_COMMAND_LENGTH = 4_000
 KERNEL_PORTS = {
     "shell_port": 20000,
@@ -29,6 +29,13 @@ KERNEL_PORTS = {
     "stdin_port": 20002,
     "control_port": 20003,
     "hb_port": 20004,
+}
+R_KERNEL_PORTS = {
+    "shell_port": 21000,
+    "iopub_port": 21001,
+    "stdin_port": 21002,
+    "control_port": 21003,
+    "hb_port": 21004,
 }
 OUTPUT_MIMES = {
     "text/plain",
@@ -64,9 +71,12 @@ class KernelSession:
     upload_volume: Any
     client: BlockingKernelClient
     connection_info: dict[str, Any]
+    r_client: BlockingKernelClient | None = None
+    r_connection_info: dict[str, Any] | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
     last_used: float = field(default_factory=time.time)
     terminal_cwd: str = "/workspace"
+    active_language: str = "python"
 
 
 class PythonKernelManager:
@@ -101,14 +111,14 @@ class PythonKernelManager:
         return f"vesper-python-data-{key}"
 
     @staticmethod
-    def _connection_info() -> dict[str, Any]:
+    def _connection_info(ports: dict[str, int] = KERNEL_PORTS) -> dict[str, Any]:
         info: dict[str, Any] = {
             "transport": "tcp",
             "ip": "0.0.0.0",
             "key": secrets.token_hex(32),
             "signature_scheme": "hmac-sha256",
         }
-        info.update(KERNEL_PORTS)
+        info.update(ports)
         return info
 
     def _get_network(self, client: Any, key: str) -> Any:
@@ -232,6 +242,15 @@ class PythonKernelManager:
                 return json.loads(item.split("=", 1)[1])
         raise PythonRuntimeUnavailable("Could not read the isolated kernel connection settings.")
 
+    @staticmethod
+    def _r_kernel_info_from_container(container: Any) -> dict[str, Any]:
+        container.reload()
+        environment = container.attrs.get("Config", {}).get("Env", [])
+        for item in environment:
+            if item.startswith("VESPER_R_KERNEL_CONNECTION="):
+                return json.loads(item.split("=", 1)[1])
+        raise PythonRuntimeUnavailable("Could not read the isolated R kernel connection settings.")
+
     def _container_ip(self, container: Any, key: str) -> str:
         container.reload()
         networks = container.attrs.get("NetworkSettings", {}).get("Networks", {})
@@ -244,7 +263,11 @@ class PythonKernelManager:
     def _connect_kernel(self, info: dict[str, Any], container_ip: str) -> BlockingKernelClient:
         deadline = time.monotonic() + 45
         while time.monotonic() < deadline:
-            for port in KERNEL_PORTS.values():
+            ports = [
+                info[key]
+                for key in ("shell_port", "iopub_port", "stdin_port", "control_port", "hb_port")
+            ]
+            for port in ports:
                 try:
                     with socket.create_connection((container_ip, port), timeout=0.25):
                         pass
@@ -269,7 +292,11 @@ class PythonKernelManager:
 
     @staticmethod
     def _container_options(
-        key: str, user_id: int, conversation_id: int, connection_info: dict[str, Any]
+        key: str,
+        user_id: int,
+        conversation_id: int,
+        connection_info: dict[str, Any],
+        r_connection_info: dict[str, Any],
     ) -> dict[str, Any]:
         return {
             "user": "10001:10001",
@@ -289,6 +316,7 @@ class PythonKernelManager:
                 "HOME": "/tmp",
                 "MPLCONFIGDIR": "/tmp/matplotlib",
                 "VESPER_KERNEL_CONNECTION": json.dumps(connection_info),
+                "VESPER_R_KERNEL_CONNECTION": json.dumps(r_connection_info),
             },
             "labels": {
                 "vesper.managed": "python-kernel",
@@ -305,10 +333,14 @@ class PythonKernelManager:
             raise PythonRuntimeUnavailable(
                 f"All {settings.python_max_sessions} Python kernel slots are in use. Try again later."
             )
-        volume = self._get_volume(docker, key, create=True)
+        volume = self._get_volume(docker, key)
+        created_volume = volume is None
+        if created_volume:
+            volume = self._get_volume(docker, key, create=True)
         if volume is None:
             raise PythonRuntimeUnavailable("Could not create persistent storage for Python uploads.")
         info = self._connection_info()
+        r_info = self._connection_info(R_KERNEL_PORTS)
         try:
             network = self._get_network(docker, key)
             container = docker.containers.run(
@@ -318,16 +350,21 @@ class PythonKernelManager:
                 command=["python", "/usr/local/bin/vesper-kernel-entrypoint.py"],
                 network=network.name,
                 volumes={volume.name: {"bind": "/uploads", "mode": "ro"}},
-                **self._container_options(key, user_id, conversation_id, info),
+                **self._container_options(key, user_id, conversation_id, info, r_info),
             )
-            client = self._connect_kernel(info, self._container_ip(container, key))
-            session = KernelSession(key, user_id, conversation_id, container, volume, client, info)
+            container_ip = self._container_ip(container, key)
+            client = self._connect_kernel(info, container_ip)
+            r_client = self._connect_kernel(r_info, container_ip)
+            session = KernelSession(
+                key, user_id, conversation_id, container, volume, client, info, r_client, r_info
+            )
             self._touch_session(session)
             return session
         except Exception as error:
             if "container" in locals():
                 container.remove(force=True)
-            self._remove_volume(key)
+            if created_volume:
+                self._remove_volume(key)
             self._remove_network(key)
             self._remove_internet_network(key)
             if isinstance(error, PythonRuntimeUnavailable):
@@ -348,20 +385,30 @@ class PythonKernelManager:
         if container.status != "running":
             container.start()
             container.reload()
+        client = None
+        r_client = None
         try:
             info = self._kernel_info_from_container(container)
+            r_info = self._r_kernel_info_from_container(container)
             volume = self._get_volume(docker, key)
             if volume is None:
                 raise PythonRuntimeUnavailable("Persistent Python upload storage is missing.")
             self._get_network(docker, key)
-            client = self._connect_kernel(info, self._container_ip(container, key))
+            container_ip = self._container_ip(container, key)
+            client = self._connect_kernel(info, container_ip)
+            r_client = self._connect_kernel(r_info, container_ip)
         except (OSError, ValueError, KeyError, PythonRuntimeUnavailable):
+            if client is not None:
+                client.stop_channels()
+            if r_client is not None:
+                r_client.stop_channels()
             container.remove(force=True)
-            self._remove_volume(key)
             self._remove_network(key)
             self._remove_internet_network(key)
             return None
-        session = KernelSession(key, user_id, conversation_id, container, volume, client, info)
+        session = KernelSession(
+            key, user_id, conversation_id, container, volume, client, info, r_client, r_info
+        )
         self._touch_session(session)
         return session
 
@@ -425,11 +472,18 @@ class PythonKernelManager:
         code: str,
         execution_id: str,
         source: str = "assistant",
+        language: str = "python",
     ) -> dict[str, Any]:
+        if language not in {"python", "r"}:
+            raise ValueError("Execution language must be Python or R.")
         session = self.get_session(user_id, conversation_id)
+        client = session.r_client if language == "r" else session.client
+        if client is None:
+            raise PythonRuntimeUnavailable("The persistent R kernel is not available.")
         outputs: list[dict[str, Any]] = []
         self.publish(user_id, conversation_id, {
-            "type": "started", "execution_id": execution_id, "code": code, "source": source,
+            "type": "started", "execution_id": execution_id, "code": code,
+            "source": source, "language": language,
         })
         status = "complete"
         error = ""
@@ -437,11 +491,12 @@ class PythonKernelManager:
         output_limit_reported = False
         with session.lock:
             session.last_used = time.time()
-            message_id = session.client.execute(code, allow_stdin=False, stop_on_error=False)
+            session.active_language = language
+            message_id = client.execute(code, allow_stdin=False, stop_on_error=False)
             deadline = time.monotonic() + 120
             while time.monotonic() < deadline:
                 try:
-                    message = session.client.get_iopub_msg(timeout=1)
+                    message = client.get_iopub_msg(timeout=1)
                 except Empty:
                     continue
                 if message.get("parent_header", {}).get("msg_id") != message_id:
@@ -487,6 +542,7 @@ class PythonKernelManager:
                         outputs.append(output)
                         self.publish(user_id, conversation_id, {
                             "type": "output", "execution_id": execution_id, "output": output,
+                            "language": language,
                         })
                     elif not output_limit_reported:
                         output_limit_reported = True
@@ -498,6 +554,7 @@ class PythonKernelManager:
                         outputs.append(limited_output)
                         self.publish(user_id, conversation_id, {
                             "type": "output", "execution_id": execution_id, "output": limited_output,
+                            "language": language,
                         })
                 if message_type == "status" and content.get("execution_state") == "idle":
                     break
@@ -505,14 +562,14 @@ class PythonKernelManager:
                 status = "error"
                 error = "Execution exceeded the 120 second time limit."
                 try:
-                    self._send_interrupt(session)
+                    self._send_interrupt(client)
                 except Exception as interrupt_error:
                     error += f" Interrupt request failed: {interrupt_error}"
                 interrupt_deadline = time.monotonic() + 5
                 interrupted = False
                 while time.monotonic() < interrupt_deadline:
                     try:
-                        message = session.client.get_iopub_msg(timeout=1)
+                        message = client.get_iopub_msg(timeout=1)
                     except Empty:
                         continue
                     if (
@@ -533,6 +590,7 @@ class PythonKernelManager:
             "execution_id": execution_id,
             "code": code,
             "source": source,
+            "language": language,
             "status": status,
             "outputs": outputs,
             "error": error,
@@ -613,7 +671,11 @@ class PythonKernelManager:
             return output
 
     def read_workspace_file(
-        self, user_id: int, conversation_id: int, requested_path: str
+        self,
+        user_id: int,
+        conversation_id: int,
+        requested_path: str,
+        max_size: int = MAX_WORKSPACE_DOWNLOAD_SIZE,
     ) -> tuple[str, bytes]:
         if (
             not isinstance(requested_path, str)
@@ -622,6 +684,13 @@ class PythonKernelManager:
             or "\x00" in requested_path
         ):
             raise ValueError("Enter a valid workspace file path.")
+        if (
+            isinstance(max_size, bool)
+            or not isinstance(max_size, int)
+            or max_size < 1
+            or max_size > MAX_WORKSPACE_DOWNLOAD_SIZE
+        ):
+            raise ValueError("Workspace file size limit is invalid.")
 
         session = self.get_session(user_id, conversation_id)
         with session.lock:
@@ -641,6 +710,7 @@ import sys
 
 requested_path = sys.argv[1]
 max_size = int(sys.argv[2])
+max_size_mb = max(1, (max_size + 1024 * 1024 - 1) // (1024 * 1024))
 roots = ("/workspace", "/uploads", "/tmp")
 resolved_path = os.path.realpath(requested_path)
 if not any(os.path.commonpath((root, resolved_path)) == root for root in roots):
@@ -657,12 +727,12 @@ try:
         print("WORKSPACE_FILE_ERROR:Choose a regular file, not a directory or special file.", file=sys.stderr)
         sys.exit(2)
     if info.st_size > max_size:
-        print("WORKSPACE_FILE_TOO_LARGE:Files larger than 20 MB cannot be downloaded.", file=sys.stderr)
+        print(f"WORKSPACE_FILE_TOO_LARGE:Files larger than {max_size_mb} MB cannot be read.", file=sys.stderr)
         sys.exit(2)
     with os.fdopen(descriptor, "rb", closefd=False) as file:
         content = file.read(max_size + 1)
     if len(content) > max_size:
-        print("WORKSPACE_FILE_TOO_LARGE:File grew beyond the 20 MB download limit.", file=sys.stderr)
+        print(f"WORKSPACE_FILE_TOO_LARGE:File grew beyond the {max_size_mb} MB read limit.", file=sys.stderr)
         sys.exit(2)
     sys.stdout.buffer.write(content)
 finally:
@@ -674,7 +744,7 @@ finally:
                     "-c",
                     read_script,
                     path,
-                    str(MAX_WORKSPACE_DOWNLOAD_SIZE),
+                    str(max_size),
                 ],
                 user="10001:10001",
                 workdir="/workspace",
@@ -690,7 +760,7 @@ finally:
                     raise ValueError(message.split(":", 1)[1])
                 raise PythonRuntimeUnavailable("The workspace file could not be read.")
             content = stdout or b""
-            if len(content) > MAX_WORKSPACE_DOWNLOAD_SIZE:
+            if len(content) > max_size:
                 raise PythonRuntimeUnavailable("The workspace file exceeded the download size limit.")
             self._touch_session(session)
             return posixpath.basename(path), content
@@ -706,8 +776,11 @@ finally:
                     self._sessions[key] = session
         if session is None:
             raise PythonRuntimeUnavailable("There is no active Python kernel to interrupt.")
-        message = session.client.session.msg("interrupt_request")
-        session.client.control_channel.send(message)
+        client = session.r_client if session.active_language == "r" else session.client
+        if client is None:
+            raise PythonRuntimeUnavailable("The persistent R kernel is not available.")
+        message = client.session.msg("interrupt_request")
+        client.control_channel.send(message)
 
     def restart(self, user_id: int, conversation_id: int) -> None:
         session = self.get_session(user_id, conversation_id)
@@ -715,17 +788,20 @@ finally:
             self._restart_kernel_locked(session)
 
     @staticmethod
-    def _send_interrupt(session: KernelSession) -> None:
-        message = session.client.session.msg("interrupt_request")
-        session.client.control_channel.send(message)
+    def _send_interrupt(client: BlockingKernelClient) -> None:
+        message = client.session.msg("interrupt_request")
+        client.control_channel.send(message)
 
     def _restart_kernel_locked(self, session: KernelSession) -> None:
         session.client.stop_channels()
+        if session.r_client is not None:
+            session.r_client.stop_channels()
         try:
             session.container.restart(timeout=10)
-            session.client = self._connect_kernel(
-                session.connection_info, self._container_ip(session.container, session.key)
-            )
+            container_ip = self._container_ip(session.container, session.key)
+            session.client = self._connect_kernel(session.connection_info, container_ip)
+            if session.r_connection_info is not None:
+                session.r_client = self._connect_kernel(session.r_connection_info, container_ip)
             session.last_used = time.time()
             self._touch_session(session)
         except Exception as error:
@@ -790,6 +866,8 @@ finally:
             session = self._sessions.pop(key, None)
             if session:
                 session.client.stop_channels()
+                if session.r_client is not None:
+                    session.r_client.stop_channels()
                 session.container.remove(force=True)
             elif self._docker is not None:
                 containers = self._docker_client().containers.list(
@@ -880,7 +958,7 @@ finally:
             except ValueError as error:
                 raise PythonRuntimeUnavailable("Could not determine current Python upload storage usage.") from error
             if current_size + len(data) > MAX_SESSION_UPLOAD_SIZE:
-                raise ValueError("Python session uploads are limited to 100 MB total")
+                raise ValueError("Python session uploads are limited to 128 MB total")
             stored_name = f"{secrets.token_hex(8)}-{safe_name}"
             archive = BytesIO()
             with tarfile.open(fileobj=archive, mode="w") as tar:

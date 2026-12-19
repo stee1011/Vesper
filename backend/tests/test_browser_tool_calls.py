@@ -17,9 +17,10 @@ from app.schemas.schemas import MessageCreate
 class FakeModelResponse:
     status_code = 200
 
-    def __init__(self, tool_call=False, tool_arguments=None):
+    def __init__(self, tool_call=False, tool_arguments=None, tool_name="browser_action"):
         self.tool_call = tool_call
         self.tool_arguments = tool_arguments
+        self.tool_name = tool_name
 
     async def aread(self):
         return b""
@@ -34,7 +35,7 @@ class FakeModelResponse:
                             "id": "browser-1",
                             "type": "function",
                             "function": {
-                                "name": "browser_action",
+                                "name": self.tool_name,
                                 "arguments": json.dumps(self.tool_arguments or {
                                     "action": "navigate",
                                     "url": "https://example.com",
@@ -69,9 +70,10 @@ class FakeStream:
 
 
 class FakeModelClient:
-    def __init__(self, tool_arguments=None, **_):
+    def __init__(self, tool_arguments=None, tool_name="browser_action", **_):
         self.requests = []
         self.tool_arguments = tool_arguments
+        self.tool_name = tool_name
 
     async def __aenter__(self):
         return self
@@ -84,10 +86,73 @@ class FakeModelClient:
         return FakeStream(FakeModelResponse(
             tool_call=len(self.requests) == 1,
             tool_arguments=self.tool_arguments,
+            tool_name=self.tool_name,
         ))
 
 
 class BrowserToolCallTests(unittest.TestCase):
+    def test_r_tool_is_dispatched_and_results_are_returned_to_the_model(self):
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        with Session(engine) as db:
+            user = User(username="ruser", email="r@example.com", password_hash="hash")
+            db.add(user)
+            db.flush()
+            conversation = Conversation(user_id=user.id)
+            db.add(conversation)
+            db.commit()
+            user_id = user.id
+            conversation_id = conversation.id
+            client = FakeModelClient(
+                tool_name="execute_r",
+                tool_arguments={"code": "answer <- 42; print(answer)"},
+            )
+            execution_result = {
+                "status": "complete",
+                "error": "",
+                "outputs": [{
+                    "output_type": "stream",
+                    "name": "stdout",
+                    "text": "[1] 42\n",
+                }],
+            }
+
+            async def consume_response():
+                with (
+                    patch.object(routes.settings, "nvidia_api_key", "test-key"),
+                    patch.object(routes.httpx, "AsyncClient", return_value=client),
+                    patch.object(
+                        routes, "execute_tool_r_code", return_value=execution_result
+                    ) as execute_r,
+                ):
+                    response = await routes.stream_message(
+                        conversation_id,
+                        MessageCreate(content="Use R to calculate 42."),
+                        db,
+                        user,
+                    )
+                    events = []
+                    async for event in response.body_iterator:
+                        events.append(event.decode() if isinstance(event, bytes) else event)
+                    return "".join(events), execute_r
+
+            events, execute_r = asyncio.run(consume_response())
+
+        execute_r.assert_called_once_with(
+            user_id, conversation_id, "answer <- 42; print(answer)"
+        )
+        self.assertIn("event: done", events)
+        self.assertIn("[1] 42", client.requests[1]["messages"][-1]["content"])
+        self.assertIn(
+            "persistent, isolated R kernel",
+            next(
+                tool["function"]["description"]
+                for tool in client.requests[0]["tools"]
+                if tool["function"]["name"] == "execute_r"
+            ),
+        )
+        engine.dispose()
+
     def test_browser_tool_is_executed_streamed_and_returned_to_the_model(self):
         engine = create_engine("sqlite:///:memory:")
         Base.metadata.create_all(engine)
@@ -141,6 +206,7 @@ class BrowserToolCallTests(unittest.TestCase):
             {tool["function"]["name"] for tool in client.requests[0]["tools"]},
             {
                 "execute_python",
+                "execute_r",
                 "browser_action",
                 "generate_document",
                 "convert_document",
@@ -156,7 +222,8 @@ class BrowserToolCallTests(unittest.TestCase):
         self.assertIn("Browser downloads and Python uploads", tools_by_name["execute_python"]["description"])
         self.assertIn("download", tools_by_name["browser_action"]["parameters"]["properties"]["action"]["enum"])
         self.assertIn("workspace has no internet access", tools_by_name["execute_python"]["description"])
-        self.assertIn("limited to 20 MB", tools_by_name["browser_action"]["description"])
+        self.assertIn("limited to 128 MB", tools_by_name["browser_action"]["description"])
+        self.assertIn("persistent, isolated R kernel", tools_by_name["execute_r"]["description"])
         self.assertNotIn("/uploads/", tools_by_name["execute_python"]["description"])
         self.assertIn("Do not ask for confirmation before doing a clearly requested file task", client.requests[0]["messages"][0]["content"])
         self.assertIn(
@@ -165,7 +232,7 @@ class BrowserToolCallTests(unittest.TestCase):
         )
         self.assertIn("document_id shown in the attached-document context", tools_by_name["qgis_geospatial"]["description"])
         self.assertIn(
-            "Files attached through Files & maps are not automatically available inside the Python kernel.",
+            "Files attached through Files & maps are not automatically available inside either kernel.",
             client.requests[0]["messages"][0]["content"],
         )
         self.assertEqual(
@@ -175,6 +242,135 @@ class BrowserToolCallTests(unittest.TestCase):
         self.assertIn("Screenshot captured and attached to the chat.", client.requests[1]["messages"][-1]["content"])
         self.assertIn("event: browser_action", events)
         self.assertIn("Example Domain", events)
+        self.assertIn("event: done", events)
+        engine.dispose()
+
+    def test_browser_can_preview_one_owner_workspace_image(self):
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        with Session(engine) as db:
+            user = User(username="previewuser", email="preview@example.com", password_hash="hash")
+            db.add(user)
+            db.flush()
+            conversation = Conversation(user_id=user.id)
+            db.add(conversation)
+            db.commit()
+            user_id = user.id
+            conversation_id = conversation.id
+            client = FakeModelClient(tool_arguments={
+                "action": "open_workspace_file",
+                "path": "/workspace/chart.png",
+            })
+            browser_result = {
+                "action": "open_workspace_file",
+                "status": "complete",
+                "url": "",
+                "title": "Workspace file: chart.png",
+                "text": "Chart preview",
+                "screenshot": "c2NyZWVuc2hvdA==",
+            }
+            record = {
+                "id": "workspace-preview",
+                "message_id": 1,
+                **browser_result,
+                "pdf": "",
+                "error": "",
+                "created_at": "2026-01-01T00:00:00",
+            }
+
+            async def consume_response():
+                with (
+                    patch.object(routes.settings, "nvidia_api_key", "test-key"),
+                    patch.object(routes.httpx, "AsyncClient", return_value=client),
+                    patch.object(
+                        routes.python_kernel_manager,
+                        "read_workspace_file",
+                        return_value=("chart.png", b"\x89PNG\r\n\x1a\nimage"),
+                    ) as read_file,
+                    patch.object(
+                        routes.browser_manager, "execute", return_value=browser_result
+                    ) as execute,
+                    patch.object(routes, "record_browser_action", return_value=record),
+                ):
+                    response = await routes.stream_message(
+                        conversation_id,
+                        MessageCreate(content="Open my chart in the browser.", browser_mode=True),
+                        db,
+                        user,
+                    )
+                    events = []
+                    async for event in response.body_iterator:
+                        events.append(event.decode() if isinstance(event, bytes) else event)
+                    return "".join(events), read_file, execute
+
+            events, read_file, execute = asyncio.run(consume_response())
+
+        read_file.assert_called_once_with(
+            user_id,
+            conversation_id,
+            "/workspace/chart.png",
+            8 * 1024 * 1024,
+        )
+        self.assertEqual(execute.call_args.args[2:], ("open_workspace_file", "", "", ""))
+        self.assertEqual(execute.call_args.kwargs["workspace_file_name"], "chart.png")
+        self.assertEqual(
+            execute.call_args.kwargs["workspace_file_content"],
+            b"\x89PNG\r\n\x1a\nimage",
+        )
+        browser_tool = next(
+            tool["function"]
+            for tool in client.requests[0]["tools"]
+            if tool["function"]["name"] == "browser_action"
+        )
+        self.assertIn(
+            "open_workspace_file",
+            browser_tool["parameters"]["properties"]["action"]["enum"],
+        )
+        self.assertIn("event: browser_action", events)
+        self.assertIn("Chart preview", events)
+        self.assertIn("event: done", events)
+        engine.dispose()
+
+    def test_shared_non_owner_cannot_preview_kernel_workspace_file(self):
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        with Session(engine) as db:
+            owner = User(username="fileowner", email="owner@example.com", password_hash="hash")
+            other = User(username="fileviewer", email="viewer@example.com", password_hash="hash")
+            db.add_all([owner, other])
+            db.flush()
+            conversation = Conversation(user_id=owner.id)
+            db.add(conversation)
+            db.commit()
+            client = FakeModelClient(tool_arguments={
+                "action": "open_workspace_file",
+                "path": "/workspace/private.html",
+            })
+
+            async def consume_response():
+                with (
+                    patch.object(routes.settings, "share_conversations_across_users", True),
+                    patch.object(routes.settings, "nvidia_api_key", "test-key"),
+                    patch.object(routes.httpx, "AsyncClient", return_value=client),
+                    patch.object(routes.python_kernel_manager, "read_workspace_file") as read_file,
+                    patch.object(routes.browser_manager, "execute") as execute,
+                ):
+                    response = await routes.stream_message(
+                        conversation.id,
+                        MessageCreate(content="Open the private workspace output.", browser_mode=True),
+                        db,
+                        other,
+                    )
+                    events = []
+                    async for event in response.body_iterator:
+                        events.append(event.decode() if isinstance(event, bytes) else event)
+                    return "".join(events), read_file, execute
+
+            events, read_file, execute = asyncio.run(consume_response())
+
+        read_file.assert_not_called()
+        execute.assert_not_called()
+        self.assertIn("Only the conversation owner", client.requests[1]["messages"][-1]["content"])
         self.assertIn("event: done", events)
         engine.dispose()
 

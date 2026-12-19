@@ -257,6 +257,8 @@ def generate_document_assets(
     content = arguments.get("content", "")
     sheets = arguments.get("sheets", [])
     slides = arguments.get("slides", [])
+    theme = arguments.get("theme", "ocean")
+    charts = arguments.get("charts", [])
     also_pdf = arguments.get("also_pdf", False)
     if document_format not in {"docx", "xlsx", "pptx", "pdf"}:
         raise DocumentProcessingError("Choose DOCX, XLSX, PPTX, or PDF as the output format.")
@@ -264,14 +266,22 @@ def generate_document_assets(
         raise DocumentProcessingError("Document title must contain 1–200 characters.")
     if not isinstance(content, str) or len(content) > 200_000:
         raise DocumentProcessingError("Document content must be text no longer than 200,000 characters.")
-    if not isinstance(sheets, list) or not isinstance(slides, list) or not isinstance(also_pdf, bool):
+    if (
+        not isinstance(sheets, list)
+        or not isinstance(slides, list)
+        or not isinstance(charts, list)
+        or not isinstance(theme, str)
+        or not isinstance(also_pdf, bool)
+    ):
         raise DocumentProcessingError("Document generation arguments have an invalid shape.")
     payload = {
         "format": document_format,
         "title": title.strip(),
         "content": content,
+        "theme": theme,
         "sheets": sheets,
         "slides": slides,
+        "charts": charts,
     }
     filename, media_type, content_bytes = document_manager.generate(payload)
     assets = [(filename, media_type, content_bytes, "generated")]

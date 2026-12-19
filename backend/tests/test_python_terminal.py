@@ -144,12 +144,12 @@ class PythonTerminalTests(unittest.TestCase):
         container = FakeWorkspaceFileContainer(
             exit_code=2,
             stdout=b"",
-            stderr=b"WORKSPACE_FILE_TOO_LARGE:Files larger than 20 MB cannot be downloaded.",
+            stderr=b"WORKSPACE_FILE_TOO_LARGE:Files larger than 128 MB cannot be downloaded.",
         )
         self.session.container = container
         with (
             patch.object(self.manager, "get_session", return_value=self.session),
-            self.assertRaisesRegex(WorkspaceFileTooLarge, "20 MB"),
+            self.assertRaisesRegex(WorkspaceFileTooLarge, "128 MB"),
         ):
             self.manager.read_workspace_file(1, 2, "/workspace/large.bin")
 

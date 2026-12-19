@@ -117,8 +117,10 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: vesper-backend
+    ports:
+      - "127.0.0.1:8001:8001"
     env_file:
-      - /home/stee1011/.env
+      - ./backend/.env
     environment:
       DATABASE_URL: sqlite:////data/vesper.db
       PYTHON_KERNEL_IMAGE: vesper-python-kernel:latest

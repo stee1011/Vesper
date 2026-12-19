@@ -1,3 +1,4 @@
+import base64
 import unittest
 from unittest.mock import patch
 
@@ -55,6 +56,37 @@ class BrowserRuntimeTests(unittest.TestCase):
 
         self.assertEqual(post.call_args.kwargs["json"]["action"], "download")
         self.assertEqual(post.call_args.kwargs["json"]["selector"], "a.dataset")
+
+    def test_posts_only_selected_workspace_file_bytes_for_preview(self):
+        manager = BrowserManager()
+        content = b"<html><body>preview</body></html>"
+        with (
+            patch("app.core.browser_runtime.settings.browser_worker_token", WORKER_TOKEN),
+            patch("app.core.browser_runtime.httpx.post", return_value=FakeResponse()) as post,
+        ):
+            manager.execute(
+                7,
+                42,
+                "open_workspace_file",
+                workspace_file_name="report.html",
+                workspace_file_content=content,
+            )
+
+        payload = post.call_args.kwargs["json"]
+        self.assertEqual(payload["workspace_file_name"], "report.html")
+        self.assertEqual(
+            base64.b64decode(payload["workspace_file_content"]),
+            content,
+        )
+        with patch("app.core.browser_runtime.settings.browser_worker_token", WORKER_TOKEN):
+            with self.assertRaisesRegex(ValueError, "HTML or image"):
+                manager.execute(
+                    7,
+                    42,
+                    "open_workspace_file",
+                    workspace_file_name="secrets.csv",
+                    workspace_file_content=b"secret",
+                )
 
     def test_posts_approved_local_origin_and_secret_to_worker_without_returning_it(self):
         manager = BrowserManager()

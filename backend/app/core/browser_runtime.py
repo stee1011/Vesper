@@ -1,9 +1,14 @@
+import base64
 import hashlib
+from pathlib import Path
 from typing import Any
 
 import httpx
 
 from .config import settings
+
+MAX_WORKSPACE_PREVIEW_BYTES = 8 * 1024 * 1024
+WORKSPACE_PREVIEW_EXTENSIONS = {".html", ".htm", ".png", ".jpg", ".jpeg", ".webp", ".gif"}
 
 
 class BrowserRuntimeUnavailable(RuntimeError):
@@ -24,6 +29,8 @@ class BrowserManager:
         credential_origin: str = "",
         credential_field: str = "",
         credential_value: str = "",
+        workspace_file_name: str = "",
+        workspace_file_content: bytes | None = None,
     ) -> dict[str, Any]:
         if (
             len(settings.browser_worker_token) < 32
@@ -34,9 +41,25 @@ class BrowserManager:
             )
         if action not in {
             "navigate", "click", "fill", "fill_saved_credential", "download",
-            "screenshot", "pdf", "close",
+            "screenshot", "pdf", "close", "open_workspace_file",
         }:
             raise ValueError("Unsupported browser action.")
+        if action == "open_workspace_file":
+            basename = Path(workspace_file_name.replace("\\", "/")).name
+            if (
+                not basename
+                or basename != workspace_file_name
+                or Path(basename).suffix.lower() not in WORKSPACE_PREVIEW_EXTENSIONS
+            ):
+                raise ValueError("Choose an HTML or image file from /workspace to preview.")
+            if (
+                not isinstance(workspace_file_content, bytes)
+                or not workspace_file_content
+                or len(workspace_file_content) > MAX_WORKSPACE_PREVIEW_BYTES
+            ):
+                raise ValueError("Workspace preview files must be between 1 byte and 8 MB.")
+        elif workspace_file_name or workspace_file_content is not None:
+            raise ValueError("Workspace file data is only valid for a workspace preview action.")
         if (
             len(url) > 2048
             or len(selector) > 1000
@@ -74,8 +97,16 @@ class BrowserManager:
                     "credential_origin": credential_origin,
                     "credential_field": credential_field,
                     "credential_value": credential_value,
+                    "workspace_file_name": workspace_file_name,
+                    "workspace_file_content": (
+                        base64.b64encode(workspace_file_content).decode("ascii")
+                        if workspace_file_content is not None
+                        else ""
+                    ),
                 },
-                timeout=httpx.Timeout(5.0 if action == "close" else 45.0),
+                timeout=httpx.Timeout(
+                    5.0 if action == "close" else 120.0 if action == "download" else 45.0
+                ),
             )
             response.raise_for_status()
             result = response.json()

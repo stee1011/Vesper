@@ -37,6 +37,15 @@ class PythonExecutionVisibilityTests(unittest.TestCase):
                     outputs="[]",
                 ),
                 PythonExecution(
+                    id="r-execution",
+                    conversation_id=conversation.id,
+                    code="print('R')",
+                    language="r",
+                    source="assistant",
+                    status="complete",
+                    outputs="[]",
+                ),
+                PythonExecution(
                     id="legacy-execution",
                     conversation_id=conversation.id,
                     code="print('legacy')",
@@ -51,7 +60,11 @@ class PythonExecutionVisibilityTests(unittest.TestCase):
             notebook_response = export_notebook(conversation.id, db, user)
 
         notebook = nbformat.reads(notebook_response.body.decode("utf-8"), as_version=4)
-        self.assertEqual([item["id"] for item in history], ["assistant-execution"])
+        self.assertEqual(
+            [item["id"] for item in history],
+            ["assistant-execution", "r-execution"],
+        )
+        self.assertEqual(history[1]["language"], "r")
         self.assertEqual([cell.source for cell in notebook.cells], ["print('assistant')"])
 
 

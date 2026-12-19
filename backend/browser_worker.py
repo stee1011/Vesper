@@ -5,9 +5,12 @@ import ipaddress
 import mimetypes
 import os
 import re
+import shutil
 import socket
+import tempfile
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit, urlunsplit
 
@@ -19,12 +22,15 @@ MAX_SESSIONS = max(1, int(os.environ.get("BROWSER_MAX_SESSIONS", "4")))
 SESSION_IDLE_SECONDS = max(60, int(os.environ.get("BROWSER_SESSION_IDLE_MINUTES", "60"))) * 60
 MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024
 MAX_PDF_BYTES = 10 * 1024 * 1024
-MAX_BROWSER_DOWNLOAD_BYTES = 20 * 1024 * 1024
+MAX_BROWSER_DOWNLOAD_BYTES = 128 * 1024 * 1024
+MAX_WORKSPACE_PREVIEW_BYTES = 8 * 1024 * 1024
+MAX_WORKSPACE_PREVIEW_BASE64_LENGTH = ((MAX_WORKSPACE_PREVIEW_BYTES + 2) // 3) * 4
 MAX_PAGE_TEXT = 6000
 ALLOWED_ACTIONS = {
     "navigate", "click", "fill", "fill_saved_credential", "download",
-    "screenshot", "pdf", "close",
+    "screenshot", "pdf", "close", "open_workspace_file",
 }
+WORKSPACE_PREVIEW_EXTENSIONS = {".html", ".htm", ".png", ".jpg", ".jpeg", ".webp", ".gif"}
 BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".home", ".lan")
 ROLE_SELECTOR = re.compile(
     r'^role=(button|link|textbox|checkbox|radio|combobox|option|heading|tab|'
@@ -37,7 +43,7 @@ class ActionRequest(BaseModel):
 
     session_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     action: str = Field(
-        pattern=r"^(navigate|click|fill|fill_saved_credential|download|screenshot|pdf|close)$"
+        pattern=r"^(navigate|click|fill|fill_saved_credential|download|screenshot|pdf|close|open_workspace_file)$"
     )
     url: str = Field(default="", max_length=2048)
     selector: str = Field(default="", max_length=1000)
@@ -46,6 +52,10 @@ class ActionRequest(BaseModel):
     credential_origin: str = Field(default="", max_length=500)
     credential_field: str = Field(default="", pattern=r"^(|username|password)$")
     credential_value: str = Field(default="", max_length=2048)
+    workspace_file_name: str = Field(default="", max_length=255)
+    workspace_file_content: str = Field(
+        default="", max_length=MAX_WORKSPACE_PREVIEW_BASE64_LENGTH
+    )
 
 
 @dataclass
@@ -56,6 +66,7 @@ class BrowserSession:
     last_used: float = field(default_factory=time.monotonic)
     allowed_local_origins: set[str] = field(default_factory=set)
     secret_values: set[str] = field(default_factory=set)
+    workspace_preview_dir: str = ""
 
 
 app = FastAPI(title="Vesper Browser Worker")
@@ -210,6 +221,26 @@ async def _close_session(session_id: str) -> None:
                 await session.context.close()
             finally:
                 session.secret_values.clear()
+                _clear_workspace_preview(session)
+
+
+def _clear_workspace_preview(session: BrowserSession) -> None:
+    directory = session.workspace_preview_dir
+    session.workspace_preview_dir = ""
+    if directory:
+        shutil.rmtree(directory)
+
+
+def _is_workspace_preview_url(url: str, directory: str) -> bool:
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme != "file" or parsed.netloc not in {"", "localhost"}:
+            return False
+        path = Path(unquote(parsed.path)).resolve()
+        root = Path(directory).resolve()
+        return path == root or root in path.parents
+    except (OSError, ValueError):
+        return False
 
 
 async def _get_session(
@@ -240,6 +271,14 @@ async def _get_session(
         )
 
         async def filter_request(route: Any) -> None:
+            if session.workspace_preview_dir:
+                if _is_workspace_preview_url(
+                    route.request.url, session.workspace_preview_dir
+                ):
+                    await route.continue_()
+                else:
+                    await route.abort("blockedbyclient")
+                return
             try:
                 await asyncio.to_thread(
                     _validate_browser_url,
@@ -272,6 +311,53 @@ async def _page_text(page: Any, secret_values: set[str] | tuple[str, ...] = ()) 
         return _redact_secrets(text, secret_values)[:MAX_PAGE_TEXT]
     except Exception:
         return ""
+
+
+def _decode_workspace_file(filename: str, encoded_content: str) -> tuple[str, bytes]:
+    basename = Path(filename.replace("\\", "/")).name
+    suffix = Path(basename).suffix.lower()
+    if (
+        not basename
+        or basename in {".", ".."}
+        or basename != filename
+        or suffix not in WORKSPACE_PREVIEW_EXTENSIONS
+    ):
+        raise ValueError("Choose an HTML or image file from /workspace to preview.")
+    try:
+        content = base64.b64decode(encoded_content, validate=True)
+    except (binascii.Error, ValueError) as error:
+        raise ValueError("The workspace preview file was not encoded correctly.") from error
+    if not content or len(content) > MAX_WORKSPACE_PREVIEW_BYTES:
+        raise ValueError("Workspace preview files must be between 1 byte and 8 MB.")
+    if suffix in {".html", ".htm"}:
+        try:
+            document = content.decode("utf-8-sig")
+        except UnicodeDecodeError as error:
+            raise ValueError("HTML workspace files must use UTF-8 encoding.") from error
+        csp = (
+            '<meta http-equiv="Content-Security-Policy" content="'
+            "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline' data:; "
+            "script-src 'unsafe-inline'; connect-src 'none'; frame-src 'none'; "
+            "object-src 'none'; base-uri 'none'; form-action 'none'"
+            '">'
+        )
+        head = re.search(r"<head\b[^>]*>", document, flags=re.IGNORECASE)
+        if head:
+            document = f"{document[:head.end()]}{csp}{document[head.end():]}"
+        else:
+            document = f"<!doctype html><html><head><meta charset=\"utf-8\">{csp}</head><body>{document}</body></html>"
+        content = document.encode("utf-8")
+    elif suffix == ".png" and not content.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("File content does not match the PNG extension.")
+    elif suffix in {".jpg", ".jpeg"} and not content.startswith(b"\xff\xd8\xff"):
+        raise ValueError("File content does not match the JPEG extension.")
+    elif suffix == ".gif" and not content.startswith((b"GIF87a", b"GIF89a")):
+        raise ValueError("File content does not match the GIF extension.")
+    elif suffix == ".webp" and not (
+        content.startswith(b"RIFF") and content[8:12] == b"WEBP"
+    ):
+        raise ValueError("File content does not match the WebP extension.")
+    return basename, content
 
 
 def _redact_secrets(value: str, secret_values: set[str] | tuple[str, ...]) -> str:
@@ -312,7 +398,7 @@ async def _download_payload(download: Any) -> dict[str, Any]:
     if len(data) > MAX_BROWSER_DOWNLOAD_BYTES:
         raise HTTPException(
             status_code=413,
-            detail="Browser downloads are limited to 20 MB.",
+            detail="Browser downloads are limited to 128 MB.",
         )
     if not data:
         raise ValueError("The downloaded file is empty.")
@@ -400,7 +486,7 @@ async def _download_url_payload(page: Any, url: str) -> dict[str, Any]:
         if inline.get("too_large"):
             raise HTTPException(
                 status_code=413,
-                detail="Browser downloads are limited to 20 MB.",
+                detail="Browser downloads are limited to 128 MB.",
             )
         if inline.get("error"):
             raise ValueError(inline["error"])
@@ -468,6 +554,14 @@ async def browser_action(
             status_code=400,
             detail="Provide a public download URL or a selector for a download link.",
         )
+    workspace_file: tuple[str, bytes] | None = None
+    if request.action == "open_workspace_file":
+        try:
+            workspace_file = _decode_workspace_file(
+                request.workspace_file_name, request.workspace_file_content
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
     if request.action == "close":
         await _close_session(request.session_id)
         return {"action": "close", "status": "complete", "text": "Browser session closed."}
@@ -476,7 +570,22 @@ async def browser_action(
     async with session.lock:
         page = session.page
         try:
-            if request.action != "navigate":
+            is_workspace_preview = bool(
+                session.workspace_preview_dir
+                and _is_workspace_preview_url(page.url, session.workspace_preview_dir)
+            )
+            if request.action == "navigate":
+                _clear_workspace_preview(session)
+            elif request.action == "open_workspace_file":
+                pass
+            elif is_workspace_preview and request.action in {"click", "fill", "screenshot"}:
+                pass
+            elif session.workspace_preview_dir:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Navigate to a website before using this browser action.",
+                )
+            else:
                 try:
                     _validate_browser_url(page.url, session.allowed_local_origins)
                 except ValueError as error:
@@ -484,10 +593,10 @@ async def browser_action(
                         status_code=403,
                         detail="The current page origin is not approved.",
                     ) from error
-            if request.action in {"screenshot", "pdf"} and session.secret_values:
+            if request.action in {"screenshot", "pdf", "open_workspace_file"} and session.secret_values:
                 raise HTTPException(
                     status_code=403,
-                    detail="Screenshots and PDFs are disabled after saved credentials are used in this browser session.",
+                    detail="Screenshots, PDFs, and workspace previews are disabled after saved credentials are used in this browser session.",
                 )
             if request.action == "navigate":
                 await page.goto(
@@ -495,6 +604,24 @@ async def browser_action(
                     wait_until="domcontentloaded",
                     timeout=25000,
                 )
+            elif request.action == "open_workspace_file" and workspace_file:
+                filename, content = workspace_file
+                _clear_workspace_preview(session)
+                preview_dir = Path(tempfile.mkdtemp(prefix="vesper-workspace-preview-"))
+                session.workspace_preview_dir = str(preview_dir.resolve())
+                target = preview_dir / f"artifact{Path(filename).suffix.lower()}"
+                target.write_bytes(content)
+                await page.goto(target.as_uri(), wait_until="domcontentloaded", timeout=25000)
+                image = await page.screenshot(full_page=True, animations="disabled")
+                session.last_used = time.monotonic()
+                return {
+                    "action": request.action,
+                    "status": "complete",
+                    "url": "",
+                    "title": f"Workspace file: {filename}",
+                    "text": await _page_text(page, session.secret_values),
+                    "screenshot": _encoded(image, MAX_SCREENSHOT_BYTES, "screenshot"),
+                }
             elif request.action in {"click", "fill", "fill_saved_credential"}:
                 role_match = ROLE_SELECTOR.fullmatch(request.selector)
                 if role_match:

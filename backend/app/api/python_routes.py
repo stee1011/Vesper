@@ -24,7 +24,7 @@ from ..models.database import Conversation, PythonExecution, User, engine, get_d
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
-MAX_UPLOAD_SIZE = 20 * 1024 * 1024
+MAX_UPLOAD_SIZE = 128 * 1024 * 1024
 ALLOWED_UPLOAD_EXTENSIONS = {".csv", ".xls", ".xlsx"}
 
 
@@ -45,7 +45,7 @@ def _owned_conversation(db: DbSession, conversation_id: int, user: User) -> Conv
 
 
 def record_execution(
-    conversation_id: int, result: dict[str, Any], source: str
+    conversation_id: int, result: dict[str, Any], source: str, language: str = "python"
 ) -> PythonExecution:
     with DbSession(engine) as db:
         record = PythonExecution(
@@ -54,6 +54,7 @@ def record_execution(
             code=result["code"],
             status=result["status"],
             source=source,
+            language=language,
             outputs=json.dumps(result["outputs"], ensure_ascii=False),
             error=result.get("error", ""),
         )
@@ -69,6 +70,7 @@ def _execution_response(record: PythonExecution) -> dict[str, Any]:
         "code": record.code,
         "status": record.status,
         "source": record.source,
+        "language": record.language,
         "outputs": json.loads(record.outputs),
         "error": record.error,
         "created_at": record.created_at.isoformat(),
@@ -106,7 +108,7 @@ async def upload_python_file(
         raise HTTPException(status_code=415, detail="Upload a CSV or Excel (.xls, .xlsx) file")
     data = await file.read(MAX_UPLOAD_SIZE + 1)
     if not data or len(data) > MAX_UPLOAD_SIZE:
-        raise HTTPException(status_code=413, detail="Files must be smaller than 20 MB")
+        raise HTTPException(status_code=413, detail="Files must be 128 MB or smaller")
     try:
         path = await asyncio.to_thread(
             python_kernel_manager.upload_file, user.id, conversation_id, filename, data
@@ -162,6 +164,7 @@ def export_notebook(
         .where(
             PythonExecution.conversation_id == conversation_id,
             PythonExecution.source == "assistant",
+            PythonExecution.language == "python",
         )
         .order_by(PythonExecution.created_at.asc())
     ).all()
@@ -392,26 +395,41 @@ async def python_websocket(
 
 
 def execute_tool_code(owner_id: int, conversation_id: int, code: str) -> dict[str, Any]:
+    return execute_tool_code_for_language(owner_id, conversation_id, code, "python")
+
+
+def execute_tool_r_code(owner_id: int, conversation_id: int, code: str) -> dict[str, Any]:
+    return execute_tool_code_for_language(owner_id, conversation_id, code, "r")
+
+
+def execute_tool_code_for_language(
+    owner_id: int, conversation_id: int, code: str, language: str
+) -> dict[str, Any]:
     execution_id = str(uuid.uuid4())
     try:
         result = python_kernel_manager.execute(
-            owner_id, conversation_id, code, execution_id, source="assistant"
+            owner_id, conversation_id, code, execution_id, source="assistant",
+            language=language,
         )
     except Exception as error:
-        logger.exception("Python kernel tool execution failed")
+        logger.exception("%s kernel tool execution failed", language.upper())
         result = {
             "execution_id": execution_id,
             "code": code,
             "source": "assistant",
+            "language": language,
             "status": "error",
             "outputs": [],
             "error": str(error),
         }
         python_kernel_manager.publish(owner_id, conversation_id, {
-            "type": "started", "execution_id": execution_id, "code": code, "source": "assistant",
+            "type": "started", "execution_id": execution_id, "code": code,
+            "source": "assistant", "language": language,
         })
         python_kernel_manager.publish(owner_id, conversation_id, {"type": "complete", **result})
-    record = record_execution(conversation_id, result, source="assistant")
+    record = record_execution(
+        conversation_id, result, source="assistant", language=language
+    )
     python_kernel_manager.publish(owner_id, conversation_id, {
         "type": "stored", "execution": _execution_response(record),
     })

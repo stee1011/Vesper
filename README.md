@@ -29,6 +29,153 @@ These screenshots were captured from the local application with synthetic demo d
   </tr>
 </table>
 
+## System architecture
+
+Vesper has a browser client, a FastAPI orchestration service, hosted model providers, and isolated worker environments. The diagrams show the Compose deployment and the path of a typical chat request. The model never connects directly to Docker or a worker; FastAPI validates and dispatches each requested tool.
+
+### Services, networks, and storage
+
+```mermaid
+flowchart TB
+  User["User"]
+
+  subgraph Client["User browser"]
+    SPA["React + TypeScript SPA<br/>chat, settings, developer tools, uploads"]
+  end
+
+  subgraph Compose["Docker Compose application"]
+    Nginx["Frontend container<br/>Nginx serves the SPA and proxies API traffic"]
+    API["FastAPI backend<br/>authentication, conversations, model and tool orchestration"]
+    DB[("SQLite database<br/>users, settings, conversations, messages,<br/>execution history, browser actions, asset metadata")]
+    Docs[("Persistent document files<br/>backend/data/documents")]
+    ToolRouter["Allow-listed tool dispatcher"]
+    BrowserManager["BrowserManager"]
+    DocumentRuntime["Document runtime"]
+    GISRuntime["GIS runtime"]
+    KernelManager["PythonKernelManager"]
+
+    subgraph AppNetwork["vesper Compose network"]
+      BrowserWorker["Browser worker<br/>Playwright with separate conversation contexts"]
+    end
+
+    subgraph DocumentNetwork["document-internal network"]
+      DocumentWorker["Document worker<br/>generation and LibreOffice conversion"]
+    end
+
+    subgraph GISNetwork["gis-internal network"]
+      GISWorker["QGIS worker<br/>geospatial inspection and map rendering"]
+    end
+  end
+
+  subgraph Host["Host Docker Engine"]
+    Socket["Docker Engine API socket"]
+    ImageBuilder["kernel-image build service<br/>build-only; not a runtime service"]
+    subgraph KernelNet["Private bridge per conversation"]
+      Kernel["Isolated kernel container<br/>persistent Python ipykernel + R IRkernel<br/>Linux terminal"]
+    end
+    Uploads[("Per-conversation Docker volume<br/>read-only /uploads in the kernel")]
+  end
+
+  Provider["Configured hosted model API<br/>NVIDIA or registered OpenAI-compatible provider"]
+  Websites["Public websites<br/>or exact user-approved localhost origins"]
+  User --> SPA
+  Nginx -->|"built HTML, CSS, JS"| SPA
+  SPA -->|"REST API, chat POST/SSE,<br/>authenticated Python WebSocket"| Nginx
+  Nginx -->|"API proxy and WebSocket upgrade"| API
+  API -->|"SSE chat response and<br/>Python workspace events"| Nginx
+
+  API -->|"SQL reads and writes"| DB
+  API -->|"document asset reads and writes"| Docs
+  API <-->|"streamed HTTPS request and response"| Provider
+  API --> ToolRouter
+  ToolRouter --> BrowserManager
+  ToolRouter --> DocumentRuntime
+  ToolRouter --> GISRuntime
+  ToolRouter --> KernelManager
+
+  BrowserManager -->|"HTTP + worker token"| BrowserWorker
+  BrowserWorker <-->|"browser navigation and page results"| Websites
+  BrowserWorker -->|"download payload returned to backend"| BrowserManager
+  BrowserManager -->|"validated download saved as /uploads"| KernelManager
+
+  DocumentRuntime -->|"authenticated HTTP on document-internal"| DocumentWorker
+  DocumentWorker -->|"generated or converted file"| DocumentRuntime
+  GISRuntime -->|"authenticated HTTP on gis-internal"| GISWorker
+  GISWorker -->|"metadata or rendered map"| GISRuntime
+  DocumentRuntime --> Docs
+  GISRuntime --> Docs
+
+  KernelManager -->|"Docker API via mounted socket"| Socket
+  ImageBuilder -.->|"produces kernel image"| Socket
+  Socket -->|"starts one isolated container per conversation"| Kernel
+  KernelManager <-->|"Jupyter messages over private bridge"| Kernel
+  KernelManager -->|"mounts volume read-only"| Uploads
+  Kernel -->|"reads CSV/Excel uploads and browser downloads"| Uploads
+  SPA -->|"Python panel CSV/Excel upload"| Nginx
+  KernelManager -.->|"temporary upload helper writes into volume"| Uploads
+```
+
+### Chat request and tool-execution flow
+
+```mermaid
+flowchart TD
+  Start["User sends a message<br/>optionally with images or document IDs"]
+  Client["React sends the conversation request<br/>with the signed-in user's JWT"]
+  Validate["FastAPI verifies the user, conversation access,<br/>model access, and attachment ownership"]
+  Persist["Save the user message and assistant-response record<br/>in SQLite"]
+  Context["Build model context from conversation history,<br/>settings, supported images, documents, and enabled skills"]
+  Model["Call the selected hosted model<br/>using its server-side provider key"]
+  Decision{"Model response"}
+  Text["Stream text, reasoning when supported,<br/>and activity updates to the chat using SSE"]
+  Final["Save the completed assistant response<br/>and send the done event"]
+  ValidateTool["Validate tool name, JSON arguments,<br/>size limits, and user permissions"]
+  Dispatch{"Requested tool"}
+  PythonR["Python or R execution"]
+  Browser["Browser action"]
+  Documents["Document generation or conversion"]
+  GIS["Geospatial inspection or rendering"]
+  Skill["Load a developer-managed shared skill"]
+  Kernel["Reuse or create this conversation's<br/>isolated kernel container"]
+  Jupyter["Execute in Python ipykernel<br/>or R IRkernel via Jupyter protocol"]
+  Capture["Capture stdout, stderr, rich outputs,<br/>errors, and tracebacks"]
+  SaveExecution["Persist code and outputs<br/>in execution history"]
+  BrowserWorker["Run the action in the isolated<br/>Playwright browser worker"]
+  BrowserResult["Record the action; return page text,<br/>screenshots, PDFs, or download metadata"]
+  DocWorker["Run generation or conversion<br/>in the isolated document worker"]
+  GISWorker["Inspect or render with QGIS<br/>in the isolated GIS worker"]
+  StoreAsset["Save output files and metadata<br/>as conversation document assets"]
+  ReadSkill["Read skill instructions from SQLite"]
+  ToolResult["Append the tool result to model context"]
+  WS["Independently stream kernel status and outputs<br/>over the authenticated workspace WebSocket"]
+  Manage["Workspace WebSocket also carries owner-only<br/>terminal, interrupt, restart, cleanup, and network controls"]
+
+  Start --> Client --> Validate --> Persist --> Context --> Model --> Decision
+  Decision -->|"No tool call"| Text --> Final
+  Decision -->|"Function/tool call"| ValidateTool --> Dispatch
+  Dispatch -->|"execute_python or execute_r"| PythonR --> Kernel --> Jupyter --> Capture
+  Capture --> SaveExecution --> ToolResult
+  Capture -.-> WS
+  Dispatch -->|"browser_action"| Browser --> BrowserWorker --> BrowserResult --> ToolResult
+  BrowserResult -->|"downloaded file, if requested"| Kernel
+  Dispatch -->|"generate_document or convert_document"| Documents --> DocWorker --> StoreAsset --> ToolResult
+  Dispatch -->|"qgis_geospatial"| GIS --> GISWorker --> StoreAsset
+  StoreAsset --> ToolResult
+  Dispatch -->|"read_skill"| Skill --> ReadSkill --> ToolResult
+  ToolResult -->|"model inspects results and may call another tool"| Model
+  WS -.-> Manage
+  Manage -.-> Kernel
+```
+
+#### Boundaries and persistence
+
+- **Authentication and authorization:** the browser sends a JWT to FastAPI. The backend checks conversation ownership/access before reading or changing conversation data. The workspace WebSocket authenticates the same way; only the owner can manage a shared kernel session.
+- **Model calls:** provider keys stay on the backend (registered keys are encrypted at rest). The provider returns streamed content and structured function calls; FastAPI validates those calls and runs only its known tools.
+- **Python and R:** each conversation gets one container with two persistent, separate kernels and a shared working directory. Kernel containers have a read-only root filesystem, no Linux capabilities, resource limits, and no internet by default. The backend reaches Jupyter only over that conversation's private Docker bridge. The conversation owner can enable kernel/terminal egress from the Terminal tab.
+- **Browser:** the worker is separate from the user's desktop browser. It can reach public websites; private/local destinations are blocked unless the exact localhost origin was approved in Settings. Saved credentials are user-scoped, encrypted, and only made available for an explicitly authorized login.
+- **Document and GIS workers:** these workers are reachable from the backend on separate internal Docker networks and do not publish host ports. Their outputs are saved as conversation assets; their temporary processing stays inside each worker.
+- **Files and records:** SQLite is persisted under `backend/data/vesper.db`; document bytes are stored under `backend/data/documents`. Python uploads and explicitly requested browser downloads share a per-conversation Docker volume mounted read-only at `/uploads`. The kernel's `/workspace` and `/tmp` are bounded temporary filesystems, not the host project directory.
+- **Lifecycle:** the backend periodically cleans up idle browser and kernel sessions. Deleting a conversation also removes its associated stored assets and kernel resources.
+
 ## Requirements
 
 - Python 3.10 or newer
@@ -38,7 +185,7 @@ These screenshots were captured from the local application with synthetic demo d
 
 ## Run the full application with Docker Compose
 
-Docker Compose is the recommended way to run Vesper. It builds the FastAPI backend, production React/Nginx frontend, isolated Python kernel image, Playwright browser worker, LibreOffice document worker, and headless QGIS map worker.
+Docker Compose is the recommended way to run Vesper. It builds the FastAPI backend, production React/Nginx frontend, isolated Python/R kernel image, Playwright browser worker, LibreOffice document worker, and headless QGIS map worker.
 
 ### Install Docker for your platform
 
@@ -74,11 +221,13 @@ With Docker Engine installed directly in WSL, the WSL distribution must remain r
 
 The backend container uses the Docker Engine socket to create isolated Python kernel containers and their private, network-disabled bridges. This grants the backend control over the local Docker Engine, so only run this Compose setup on a trusted machine and do not expose the Docker socket or Vesper to untrusted users. Kernel containers remain isolated from the internet; the backend joins each kernel's private bridge only to communicate with that kernel.
 
-The Playwright browser worker runs in its own resource-limited container and keeps a separate browser context for each conversation. It can visit public HTTP(S) pages, click controls, fill fields, take screenshots, generate PDFs, and download a file when explicitly requested. Browser downloads are limited to 20 MB and saved in that conversation's Python upload volume; the returned `/uploads/...` path is available to Python and the terminal, and the chat provides a download button. Downloaded files are untrusted data and are never executed automatically. By default, private/local destinations are blocked. Users can approve exact `http://localhost:<port>` origins in Settings; those approvals do not allow other LAN, intranet, or private-network destinations. The Compose browser worker maps approved loopback origins to the host using `host.docker.internal`. The Python kernel has internet access disabled by default; the conversation owner can enable it from the Terminal tab, separately from browser origin approvals. WebSockets are disabled, and screenshots/PDFs have size limits. DNS is resolved again by Chromium after validation, so DNS rebinding remains a possible SSRF risk; this is not a hard network boundary. Keep Vesper on a trusted machine and use an egress proxy/network policy before exposing browser automation to untrusted users. The worker is reachable by the backend on the Compose network and is also bound to `127.0.0.1:8765` for local development. Website automation is not a security scanner and should only be used on sites you are authorized to interact with.
+The Playwright browser worker runs in its own resource-limited container and keeps a separate browser context for each conversation. It can visit public HTTP(S) pages, click controls, fill fields, take screenshots, generate PDFs, and download a file when explicitly requested. Browser downloads are limited to 128 MB and saved in that conversation's shared Python/R upload volume; the returned `/uploads/...` path is available to both kernels and the terminal, and the chat provides a download button. Python CSV/Excel uploads and browser downloads share a 128 MB total per-conversation storage cap. Downloaded files are untrusted data and are never executed automatically. By default, private/local destinations are blocked. Users can approve exact `http://localhost:<port>` origins in Settings; those approvals do not allow other LAN, intranet, or private-network destinations. The Compose browser worker maps approved loopback origins to the host using `host.docker.internal`. Python and R run in the same isolated kernel container; internet access is disabled by default, and the conversation owner can enable it from the Terminal tab, separately from browser origin approvals. WebSockets are disabled, and screenshots/PDFs have size limits. DNS is resolved again by Chromium after validation, so DNS rebinding remains a possible SSRF risk; this is not a hard network boundary. Keep Vesper on a trusted machine and use an egress proxy/network policy before exposing browser automation to untrusted users. The worker is reachable by the backend on the Compose network and is also bound to `127.0.0.1:8765` for local development; set `BROWSER_WORKER_PORT` (for PowerShell, `$env:BROWSER_WORKER_PORT = "8768"`) if that host port is occupied. This changes only the host mapping, not the backend's internal worker URL. Website automation is not a security scanner and should only be used on sites you are authorized to interact with.
 
-Saved website credentials are encrypted at rest with `BROWSER_CREDENTIAL_ENCRYPTION_KEY` (or a strong persistent `JWT_SECRET` when the dedicated key is unset). They are user-scoped, tied to one exact origin, and never included in model prompts or browser results. Add them in **Settings → Browser access**. Public credential origins must use HTTPS; local credentials may use an approved localhost origin over HTTP. For each login, explicitly request the login and enable **Saved login** for that message. The model can select a username/password field, but never receives the credential values. After filling credentials, page text is redacted and screenshots/PDFs are disabled for that browser session. Do not use saved logins for payments, purchases, or other sensitive actions.
+The model can also preview one explicitly requested HTML or image file from the conversation's `/workspace` with `open_workspace_file`. FastAPI reads only that path and transfers at most 8 MB to the browser worker; the workspace is never mounted into the browser container. HTML previews should be self-contained, permit inline resources only, and block network requests; browser actions on a preview remain confined to that temporary file.
 
-To use it, sign in and click the **Browser** button beside the Python control in the composer before sending a website request. This explicitly routes the request through the isolated browser; public website requests can also be made directly in text. To access a local app, add its exact origin (for example, `http://localhost:5000`) under **Settings → Browser access**, save Settings, then request the page. To use a stored login, save it for that origin and enable **Saved login** on a message that explicitly asks Vesper to sign in. To analyze a dataset, ask Vesper to download it; the file appears in the chat and is available at its returned `/uploads/...` path in Python and the terminal. Browser steps and screenshots appear in the chat, and PDF actions provide a download.
+Saved website credentials are encrypted at rest with `BROWSER_CREDENTIAL_ENCRYPTION_KEY` (or a strong persistent `JWT_SECRET` when the dedicated key is unset). They are user-scoped, tied to one exact origin, and never included in model prompts or browser results. Add them in **Settings → Browser access**. Public credential origins must use HTTPS; local credentials may use an approved localhost origin over HTTP. For each login, explicitly request the login and enable **Saved login** for that message. The model can select a username/password field, but never receives the credential values. After filling credentials, page text is redacted and screenshots, PDFs, and workspace previews are disabled for that browser session. Do not use saved logins for payments, purchases, or other sensitive actions.
+
+To use it, sign in and click the **Browser** button beside the Python control in the composer before sending a website request. This explicitly routes the request through the isolated browser; public website requests can also be made directly in text. To access a local app, add its exact origin (for example, `http://localhost:5000`) under **Settings → Browser access**, save Settings, then request the page. To preview a kernel output, ask Vesper to open its exact `/workspace/...` HTML or image path in the browser; this transfers only that file. To use a stored login, save it for that origin and enable **Saved login** on a message that explicitly asks Vesper to sign in. To analyze a dataset, ask Vesper to download it; the file appears in the chat and is available at its returned `/uploads/...` path in Python and the terminal. Browser steps and screenshots appear in the chat, and PDF actions provide a download.
 
 Choose **Light** or **Dark** under **Settings → Appearance**; the preference is saved with the signed-in user's settings.
 
@@ -98,14 +247,16 @@ Vesper's model settings default to **16,384 maximum tokens** and **medium reason
 
 Use the paperclip menu in chat to attach DOCX, XLSX, PPTX, or PDF files, then ask Vesper to convert them. Office files can be exported to PDF; PDF-to-DOCX is best-effort and may lose layout and formatting. Vesper can also generate professionally formatted DOCX, XLSX, PPTX, and PDF files from the conversation, with downloadable artifacts shown in expandable chat cards.
 
+Generated documents support five coordinated themes: ocean, forest, violet, sunset, and slate. Ask for charts as well as narrative: DOCX/PDF reports can include bar, line, and pie figures; XLSX workbooks include a themed Visuals sheet with chart data and graphics; PPTX slides can each include a chart alongside their summary. PDF output is converted from the same styled DOCX layout.
+
 Uploads are limited to 20 MB per file, four files and 40 MB per message, and 100 MB per conversation. Macro-enabled Office files are rejected. Deleting a conversation removes its stored documents. Generated spreadsheet rows are written as values, not formulas.
 
 LibreOffice and the document generators run in a separate non-root container with a read-only filesystem, a bounded temporary filesystem, CPU/memory/process limits, and no outbound network access. The worker is reachable only from the backend on a private internal Docker network; it has no published host port. Document parsing still has inherent risk; keep the service on a trusted machine. For Compose deployments, set a unique `DOCUMENT_WORKER_TOKEN` in the shell or repository-root `.env` if you replace the local-development default.
 
-To rebuild the document path after changing its Dockerfile or worker code:
+To rebuild the document path after changing its Dockerfile, worker code, or requirements:
 
 ```bash
-docker compose up --build -d document-worker backend frontend
+docker compose up --build -d backend browser-worker document-worker frontend
 ```
 
 When running FastAPI directly in the same WSL distribution as Docker, start the worker with `docker compose up --build -d document-worker`, then set `DOCUMENT_WORKER_URL` in `backend/.env` to the worker's private container IP on port `8766`. Find that IP with `docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(docker compose ps -q document-worker)"`. The IP can change when the worker is recreated, so Docker Compose for both backend and worker is recommended.
@@ -138,7 +289,7 @@ In `backend/.env`, set `NVIDIA_API_KEY` and replace `JWT_SECRET` with a long, ra
 
 After signing in with the address configured in `DEVELOPER_EMAIL`, open **Developer** in the sidebar to register models system-wide or manage shared skills. Add an OpenAI-compatible chat-completions URL, model ID, API key, access tier, and optional vision support. Registered keys are encrypted in the system database and never returned by its API; set a persistent `MODEL_KEY_ENCRYPTION_KEY` (generate one with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`). When unset, Vesper derives the encryption key from `JWT_SECRET`, so changing that secret will make saved provider keys unreadable. Registering the built-in Nemotron ID there lets you manage its key in the Developer page instead of `NEMOTRON_API_KEY`. In **Shared skills**, add reusable Markdown playbooks up to 40,000 characters and enable them for all models; models receive a concise skill catalog and load relevant instructions on demand. Chat activity labels report actions such as running Python or browsing, not private chain-of-thought; provider-supplied reasoning is shown separately when available.
 
-The Python execution feature uses the locally built `vesper-python-kernel:latest` image, which includes IPython, nbformat, NumPy, pandas, SciPy, scikit-learn, seaborn, statsmodels, Matplotlib, and Plotly for rich notebook outputs. It runs one persistent Jupyter kernel container per conversation with internet access disabled by default, a read-only container filesystem, dropped Linux capabilities, and memory, CPU, process-count, scratch-space, output-size, and execution-time limits. The conversation owner can enable internet access with the switch in the Terminal tab; this attaches a separate Docker bridge network to that conversation's kernel and gives both Python code and terminal commands network access until disabled. The workspace panel also provides an owner-only Linux command console in the same container; commands run as the unprivileged kernel user, are limited to 30 seconds and 64 KB of output, and can write only to bounded scratch space. CSV/Excel uploads and explicitly requested browser downloads are mounted read-only at `/uploads`, where both Python and the terminal can read them. Persistent `cd` commands change directories only within `/workspace`, `/uploads`, and `/tmp`. The owner can download regular files under `/workspace`, `/uploads`, or `/tmp` through the terminal panel, up to 20 MB per file; paths resolving outside those locations are rejected, and final-component symlinks are not followed. Uploaded files and browser downloads live in a per-conversation Docker volume; scratch files are limited to a 128 MB temporary filesystem. Build the image whenever its Dockerfile or `terminal_runner.py` changes. If Docker is unavailable, Python execution returns an explicit error and never falls back to running code in the FastAPI process.
+The Python/R execution feature uses the locally built `vesper-python-kernel:latest` image, which includes IPython, IRkernel, R, nbformat, NumPy, pandas, SciPy, scikit-learn, seaborn, statsmodels, Matplotlib, and Plotly. It runs one isolated kernel container per conversation with persistent Python and R sessions, separate language state, and shared `/workspace` and read-only `/uploads` files. Click images in chat—including browser screenshots, kernel plots, maps, and attachments—to open the zoom/pan viewer. Internet access is disabled by default; the conversation owner can enable it with the switch in the Terminal tab, which attaches a Docker bridge network to that conversation's container and gives both kernels and terminal commands network access until disabled. The container has a read-only root filesystem, dropped Linux capabilities, and memory, CPU, process-count, scratch-space, output-size, and execution-time limits. The workspace panel also provides an owner-only Linux command console in the same container; commands run as the unprivileged kernel user, are limited to 30 seconds and 64 KB of output, and can write only to bounded scratch space. CSV/Excel uploads (up to 128 MB per file, 128 MB total per conversation) and explicitly requested browser downloads are mounted read-only at `/uploads`, where both kernels and the terminal can read them. Persistent `cd` commands change directories only within `/workspace`, `/uploads`, and `/tmp`. The owner can download regular files under `/workspace`, `/uploads`, or `/tmp` through the terminal panel, up to 128 MB per file; paths resolving outside those locations are rejected, and final-component symlinks are not followed. Uploaded files and browser downloads live in a per-conversation Docker volume; scratch files are limited to a 128 MB temporary filesystem. Build the image whenever its Dockerfile or `terminal_runner.py` changes. If Docker is unavailable, code execution returns an explicit error and never falls back to running code in the FastAPI process.
 
 Browser automation uses the Compose `browser-worker` service. When running FastAPI directly on the host for development, start it with `docker compose up --build -d browser-worker` and set `BROWSER_WORKER_URL=http://127.0.0.1:8765` in `backend/.env`; the worker token must match the value shared with the container. Browser sessions are isolated by conversation, limited by `BROWSER_MAX_SESSIONS`, and expire after `BROWSER_SESSION_IDLE_MINUTES`. The browser does not reuse your desktop browser profile or its logins. Localhost access requires the worker to run in Docker with host-gateway support.
 
@@ -146,7 +297,7 @@ Document generation and conversion use the Compose `document-worker` service. In
 
 QGIS map inspection and rendering use the Compose `gis-worker` service. Host-run FastAPI must point `GIS_WORKER_URL` at the worker container IP and use the matching `GIS_WORKER_TOKEN`; maps are stored alongside other conversation document assets.
 
-Kernel containers and upload volumes persist across backend restarts without sharing host application files with Python. CSV and Excel uploads are limited to 20 MB per file and 100 MB per conversation. The default maximum is 8 concurrent kernels, configurable with `PYTHON_MAX_SESSIONS`. Sessions are removed when a conversation is deleted, when explicitly deleted in the Python panel, or after the configured idle timeout.
+Kernel containers and upload volumes persist across backend restarts without sharing host application files with Python or R. CSV and Excel uploads are limited to 128 MB per file and 128 MB per conversation. The default maximum is 8 concurrent kernel containers, configurable with `PYTHON_MAX_SESSIONS`. Sessions are removed when a conversation is deleted, when explicitly deleted in the Python panel, or after the configured idle timeout.
 
 For a trusted, local Vesper instance, set `SHARE_CONVERSATIONS_ACROSS_USERS=true` in `backend/.env` to make every conversation, message, and Python output visible to all signed-in accounts and allow them to chat. Conversation owners retain control of renaming, deletion, model selection, message editing, uploads, and kernel lifecycle actions. Leave this disabled on public or untrusted deployments. CORS remains restricted; configured localhost origins also permit `127.0.0.1` and `[::1]` on the same port. Jupyter ports remain private.
 

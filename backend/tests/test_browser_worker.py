@@ -3,6 +3,7 @@ import base64
 import os
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
@@ -11,8 +12,12 @@ from browser_worker import (
     ActionRequest,
     _authorize,
     BrowserSession,
+    MAX_BROWSER_DOWNLOAD_BYTES,
+    _clear_workspace_preview,
+    _decode_workspace_file,
     _download_payload,
     _download_url_payload,
+    _is_workspace_preview_url,
     _page_origin,
     _page_text,
     _rewrite_local_url,
@@ -24,6 +29,9 @@ from browser_worker import (
 
 class BrowserWorkerPolicyTests(unittest.TestCase):
     worker_token = "worker-secret-that-is-at-least-thirty-two-characters"
+
+    def test_browser_download_limit_is_128_mib(self):
+        self.assertEqual(MAX_BROWSER_DOWNLOAD_BYTES, 128 * 1024 * 1024)
 
     def test_allows_public_http_and_https_addresses(self):
         validate_public_url("https://1.1.1.1/")
@@ -87,6 +95,84 @@ class BrowserWorkerPolicyTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ValueError, "Private and local"):
                 validate_public_url("https://mixed.example")
+
+    def test_workspace_html_preview_is_csp_restricted_and_paths_are_confined(self):
+        encoded = base64.b64encode(
+                b"<html><head></head><body><script>window.ok = true</script></body></html>"
+        ).decode("ascii")
+        filename, content = _decode_workspace_file("chart.html", encoded)
+
+        self.assertEqual(filename, "chart.html")
+        self.assertIn(b"connect-src 'none'", content)
+        self.assertIn(b"window.ok = true", content)
+        with self.assertRaisesRegex(ValueError, "Choose an HTML or image"):
+                _decode_workspace_file("../outside.html", encoded)
+        with self.assertRaisesRegex(ValueError, "Choose an HTML or image"):
+                _decode_workspace_file("data.csv", encoded)
+
+        with tempfile.TemporaryDirectory() as directory:
+                file_path = os.path.join(directory, "artifact.html")
+                with open(file_path, "w", encoding="utf-8") as file:
+                    file.write("<h1>Preview</h1>")
+                self.assertTrue(_is_workspace_preview_url(
+                    Path(file_path).as_uri(), directory
+                ))
+                self.assertFalse(_is_workspace_preview_url(
+                    "https://example.com/", directory
+                ))
+                self.assertFalse(_is_workspace_preview_url(
+                    Path(os.path.dirname(directory), "outside.html").as_uri(), directory
+                ))
+
+    def test_browser_worker_opens_selected_workspace_file_in_isolated_preview(self):
+        class FakeLocator:
+                async def inner_text(self, **_kwargs):
+                    return "Rendered chart"
+
+        class FakePage:
+                url = "about:blank"
+
+                def __init__(self):
+                    self.goto_url = ""
+
+                async def goto(self, url, **_kwargs):
+                    self.goto_url = url
+                    self.url = url
+
+                async def screenshot(self, **_kwargs):
+                    return b"rendered-image"
+
+                def locator(self, _selector):
+                    return FakeLocator()
+
+        page = FakePage()
+        session = BrowserSession(context=None, page=page)
+        content = b"\x89PNG\r\n\x1a\npreview"
+        request = ActionRequest(
+                session_id="d" * 32,
+                action="open_workspace_file",
+                workspace_file_name="plot.png",
+                workspace_file_content=base64.b64encode(content).decode("ascii"),
+        )
+
+        async def get_session(*_args):
+                return session
+
+        with (
+                patch("browser_worker._authorize"),
+                patch("browser_worker._get_session", new=AsyncMock(side_effect=get_session)),
+        ):
+                result = asyncio.run(browser_action(request, authorization="Bearer worker-token"))
+
+        try:
+                self.assertEqual(result["action"], "open_workspace_file")
+                self.assertEqual(result["text"], "Rendered chart")
+                self.assertEqual(result["title"], "Workspace file: plot.png")
+                self.assertTrue(_is_workspace_preview_url(
+                    page.goto_url, session.workspace_preview_dir
+                ))
+        finally:
+                _clear_workspace_preview(session)
 
     def test_requires_the_shared_worker_token(self):
         with patch("browser_worker.WORKER_TOKEN", self.worker_token):

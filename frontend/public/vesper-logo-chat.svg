@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120">
+  <title>Vesper by 101</title>
+  <defs>
+    <radialGradient id="moon" cx="0.35" cy="0.3" r="0.85">
+      <stop offset="0" stop-color="#f5f4ed"/>
+      <stop offset="0.6" stop-color="#c9c9c2"/>
+      <stop offset="1" stop-color="#85898b"/>
+    </radialGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#d9ddd9" stop-opacity="0.36"/>
+      <stop offset="1" stop-color="#d9ddd9" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rg" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#e0a272" stop-opacity="0.1"/>
+      <stop offset="0.5" stop-color="#f3c093" stop-opacity="0.8"/>
+      <stop offset="1" stop-color="#e0a272" stop-opacity="0.1"/>
+    </linearGradient>
+    <clipPath id="mc"><circle cx="60" cy="54" r="33"/></clipPath>
+    <g id="rk">
+      <path d="M-5 -1.6 L-12 0 L-5 1.6Z" fill="#ff9a4d">
+        <animate attributeName="d" values="M-5 -1.6 L-12 0 L-5 1.6Z;M-5 -1.6 L-9 0 L-5 1.6Z;M-5 -1.6 L-12 0 L-5 1.6Z" dur="0.3s" repeatCount="indefinite"/>
+      </path>
+      <path d="M-4 -3 L-9 -6.5 L-1 -3Z M-4 3 L-9 6.5 L-1 3Z" fill="#c0794a"/>
+      <path d="M9 0 Q3 -3.6 -5 -3 L-5 3 Q3 3.6 9 0Z" fill="#fff1de"/>
+      <circle cx="1.5" cy="0" r="1.4" fill="#2a1d16"/>
+    </g>
+    <radialGradient id="shade" cx="0.36" cy="0.32" r="0.8">
+      <stop offset="0.45" stop-color="#1c2022" stop-opacity="0"/>
+      <stop offset="1" stop-color="#1c2022" stop-opacity="0.55"/>
+    </radialGradient>
+    <g id="cr" fill="#767a7c">
+      <circle cx="34" cy="70" r="6"/><circle cx="58" cy="40" r="5"/><circle cx="72" cy="74" r="4.5"/>
+      <circle cx="88" cy="50" r="3.5"/><circle cx="46" cy="56" r="3"/><circle cx="95" cy="66" r="3"/>
+    </g>
+  </defs>
+  <g fill="#f3d6bb">
+    <circle cx="22" cy="24" r="1"><animate attributeName="opacity" values="0.2;0.9;0.2" dur="3.2s" repeatCount="indefinite"/></circle>
+    <circle cx="98" cy="30" r="1.2"><animate attributeName="opacity" values="0.8;0.15;0.8" dur="2.6s" repeatCount="indefinite"/></circle>
+    <circle cx="100" cy="88" r="0.9"><animate attributeName="opacity" values="0.1;0.8;0.1" dur="4s" repeatCount="indefinite"/></circle>
+  </g>
+  <circle cx="60" cy="54" r="46" fill="url(#glow)">
+    <animate attributeName="r" values="42;48;42" dur="4s" repeatCount="indefinite"/>
+  </circle>
+  <g transform="rotate(-18 60 54)">
+    <path d="M8 54 A52 15 0 0 1 112 54" fill="none" stroke="url(#rg)" stroke-width="1.6" stroke-dasharray="2 3" opacity="0.7"/>
+    <use href="#rk" opacity="1">
+      <animateMotion dur="7s" repeatCount="indefinite" rotate="auto" path="M8 54 A52 15 0 1 1 112 54 A52 15 0 1 1 8 54"/>
+      <animate attributeName="opacity" values="1;0" keyTimes="0;0.5" dur="7s" calcMode="discrete" repeatCount="indefinite"/>
+    </use>
+  </g>
+  <circle cx="60" cy="54" r="33" fill="url(#moon)"/>
+  <g clip-path="url(#mc)" opacity="0.38">
+    <g>
+      <use href="#cr"/><use href="#cr" x="-72"/>
+      <animateTransform attributeName="transform" type="translate" from="0 0" to="72 0" dur="18s" repeatCount="indefinite"/>
+    </g>
+  </g>
+  <circle cx="60" cy="54" r="33" fill="url(#shade)"/>
+  <g transform="rotate(-18 60 54)">
+    <path d="M112 54 A52 15 0 0 1 8 54" fill="none" stroke="url(#rg)" stroke-width="1.6" stroke-dasharray="2 3"/>
+    <use href="#rk" opacity="0">
+      <animateMotion dur="7s" repeatCount="indefinite" rotate="auto" path="M8 54 A52 15 0 1 1 112 54 A52 15 0 1 1 8 54"/>
+      <animate attributeName="opacity" values="0;1" keyTimes="0;0.5" dur="7s" calcMode="discrete" repeatCount="indefinite"/>
+    </use>
+  </g>
+  <text x="60" y="106" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="700" letter-spacing="3" fill="#e8b184">101</text>
+</svg>

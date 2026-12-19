@@ -1,13 +1,16 @@
 import base64
+import threading
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import docker
 
 from app.core.config import settings
 from app.core.python_runtime import (
     KernelSession,
+    MAX_SESSION_UPLOAD_SIZE,
+    MAX_WORKSPACE_DOWNLOAD_SIZE,
     PythonKernelManager,
     PythonRuntimeUnavailable,
 )
@@ -34,6 +37,47 @@ def kernel_message(message_type, content):
 
 
 class PythonRuntimeTests(unittest.TestCase):
+    def test_browser_and_kernel_file_caps_are_128_mib(self):
+        from app.api.python_routes import MAX_UPLOAD_SIZE
+
+        self.assertEqual(MAX_UPLOAD_SIZE, 128 * 1024 * 1024)
+        self.assertEqual(MAX_SESSION_UPLOAD_SIZE, 128 * 1024 * 1024)
+        self.assertEqual(MAX_WORKSPACE_DOWNLOAD_SIZE, 128 * 1024 * 1024)
+
+    def test_workspace_file_reader_accepts_a_smaller_preview_limit(self):
+        manager = PythonKernelManager()
+        container = SimpleNamespace(
+            exec_run=Mock(return_value=SimpleNamespace(
+                exit_code=0,
+                output=(b"<html></html>", b""),
+            ))
+        )
+        session = KernelSession(
+            key="preview",
+            user_id=1,
+            conversation_id=2,
+            container=container,
+            upload_volume=None,
+            client=None,
+            connection_info={},
+            lock=threading.Lock(),
+        )
+
+        with (
+            patch.object(manager, "get_session", return_value=session),
+            patch.object(manager, "_touch_session"),
+        ):
+            filename, content = manager.read_workspace_file(
+                1, 2, "/workspace/preview.html", max_size=8 * 1024 * 1024
+            )
+
+        self.assertEqual(filename, "preview.html")
+        self.assertEqual(content, b"<html></html>")
+        self.assertEqual(
+            container.exec_run.call_args.args[0][-1],
+            str(8 * 1024 * 1024),
+        )
+
     def test_containerized_backend_joins_each_private_kernel_network(self):
         class FakeNetwork:
             id = "kernel-network"
@@ -231,6 +275,94 @@ class PythonRuntimeTests(unittest.TestCase):
         self.assertEqual(result["status"], "error")
         self.assertIn("ZeroDivisionError", result["error"])
         self.assertEqual(result["outputs"][0]["traceback"], ["ZeroDivisionError: division by zero"])
+
+    def test_execute_runs_r_code_in_its_persistent_kernel_and_tags_events(self):
+        client = FakeKernelClient([
+            kernel_message("stream", {"name": "stdout", "text": "[1] 42\n"}),
+            kernel_message("status", {"execution_state": "idle"}),
+        ])
+        manager = PythonKernelManager()
+        key = manager._session_key(7, 44)
+        manager._sessions[key] = KernelSession(
+            key, 7, 44, object(), object(), object(), {},
+            r_client=client,
+            r_connection_info={},
+        )
+        events = []
+
+        with (
+            patch.object(manager, "_touch_session"),
+            patch.object(manager, "publish", side_effect=lambda *args: events.append(args[-1])),
+        ):
+            result = manager.execute(7, 44, "answer <- 42; print(answer)", "r-execution", language="r")
+
+        self.assertEqual(client.code, "answer <- 42; print(answer)")
+        self.assertEqual(result["language"], "r")
+        self.assertEqual(result["status"], "complete")
+        self.assertTrue(all(event.get("language") == "r" for event in events))
+
+    def test_interrupt_targets_the_active_r_kernel(self):
+        client = SimpleNamespace(
+            session=SimpleNamespace(msg=lambda message_type: {"msg_type": message_type}),
+            control_channel=SimpleNamespace(send=Mock()),
+        )
+        manager = PythonKernelManager()
+        key = manager._session_key(7, 45)
+        manager._sessions[key] = KernelSession(
+            key, 7, 45, object(), object(), object(), {},
+            r_client=client,
+            active_language="r",
+        )
+
+        manager.interrupt(7, 45)
+
+        client.control_channel.send.assert_called_once_with({"msg_type": "interrupt_request"})
+
+    def test_restart_reconnects_both_kernels(self):
+        python_client = SimpleNamespace(stop_channels=Mock())
+        r_client = SimpleNamespace(stop_channels=Mock())
+        new_python_client, new_r_client = object(), object()
+        container = SimpleNamespace(restart=Mock())
+        manager = PythonKernelManager()
+        key = manager._session_key(7, 46)
+        session = KernelSession(
+            key, 7, 46, container, object(), python_client, {"python": 1},
+            r_client=r_client,
+            r_connection_info={"r": 1},
+        )
+
+        with (
+            patch.object(manager, "_container_ip", return_value="172.18.0.2"),
+            patch.object(
+                manager,
+                "_connect_kernel",
+                side_effect=[new_python_client, new_r_client],
+            ) as connect_kernel,
+            patch.object(manager, "_touch_session"),
+        ):
+            manager._restart_kernel_locked(session)
+
+        container.restart.assert_called_once_with(timeout=10)
+        self.assertEqual(session.client, new_python_client)
+        self.assertEqual(session.r_client, new_r_client)
+        self.assertEqual(connect_kernel.call_count, 2)
+
+    def test_cleanup_stops_both_kernel_clients(self):
+        python_client = SimpleNamespace(stop_channels=Mock())
+        r_client = SimpleNamespace(stop_channels=Mock())
+        container = SimpleNamespace(remove=Mock())
+        manager = PythonKernelManager()
+        key = manager._session_key(7, 47)
+        manager._sessions[key] = KernelSession(
+            key, 7, 47, container, object(), python_client, {},
+            r_client=r_client,
+        )
+
+        manager.remove_conversation_by_key(key)
+
+        python_client.stop_channels.assert_called_once_with()
+        r_client.stop_channels.assert_called_once_with()
+        container.remove.assert_called_once_with(force=True)
 
 
 if __name__ == "__main__":

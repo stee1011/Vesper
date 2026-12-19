@@ -30,7 +30,7 @@ type PendingImage = { id: string; file: File; previewUrl: string }
 type PendingDocument = { id: string; file: File }
 type Message = { id: number; role: 'user' | 'assistant'; content: string; reasoning_content: string; status: string; created_at: string; activity?: string; attachments?: ImageAttachment[] }
 type PythonOutput = { output_type: string; name?: string; text?: string; data?: Record<string, unknown>; ename?: string; evalue?: string; traceback?: string[] }
-type PythonExecution = { id: string; code: string; source: string; status: string; outputs: PythonOutput[]; error: string; created_at: string }
+type PythonExecution = { id: string; code: string; source: string; language?: string; status: string; outputs: PythonOutput[]; error: string; created_at: string }
 type TerminalEntry = { id: string; command: string; cwd: string; stdout: string; stderr: string; exit_code?: number; timed_out?: boolean; truncated?: boolean; running: boolean }
 type BrowserAction = { id: string; message_id: number; action: string; status: string; url: string; title: string; text: string; error: string; screenshot: string; pdf: string; download_filename: string; download_path: string; download_size: number; download_media_type: string; created_at: string }
 type DocumentArtifact = { id: string; conversation_id: number; message_id: number | null; filename: string; media_type: string; size: number; kind: 'upload' | 'generated' | 'converted' | 'map'; created_at: string }
@@ -124,13 +124,145 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   )
 }
 
-function VesperLogo({ className = '' }: { className?: string }) {
-  return <img className={`vesper-logo ${className}`.trim()} src="/vesper-logo.svg" alt="" aria-hidden="true" />
+function VesperLogo({ className = '', chat = false }: { className?: string; chat?: boolean }) {
+  return <img className={`vesper-logo ${className}`.trim()} src={chat ? '/vesper-logo-chat.svg' : '/vesper-logo.svg'} alt="" aria-hidden="true" />
 }
 
 function HtmlPreview({ html, title }: { html: string; title: string }) {
   const srcDoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline' https://cdn.plot.ly; script-src 'unsafe-inline' https://cdn.plot.ly; connect-src 'none';"><meta name="viewport" content="width=device-width, initial-scale=1">${html}`
   return <iframe className="python-html-output" title={title} sandbox="allow-scripts" srcDoc={srcDoc} />
+}
+
+function ZoomableImage({
+  src,
+  alt,
+  className,
+  loading,
+}: {
+  src: string
+  alt: string
+  className?: string
+  loading?: 'eager' | 'lazy'
+}) {
+  const [open, setOpen] = useState(false)
+  const [zoom, setZoom] = useState(1)
+  const [offset, setOffset] = useState({ x: 0, y: 0 })
+  const closeButton = useRef<HTMLButtonElement>(null)
+  const zoomRef = useRef(zoom)
+  const drag = useRef<{ pointerId: number; startX: number; startY: number; x: number; y: number } | null>(null)
+  const zoomTo = (value: number) => {
+    const nextZoom = Math.max(1, Math.min(6, value))
+    zoomRef.current = nextZoom
+    setZoom(nextZoom)
+    if (nextZoom === 1) setOffset({ x: 0, y: 0 })
+  }
+  const resetZoom = () => {
+    zoomRef.current = 1
+    setZoom(1)
+    setOffset({ x: 0, y: 0 })
+  }
+
+  useEffect(() => {
+    if (!open) return
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    closeButton.current?.focus()
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOpen(false)
+        resetZoom()
+      }
+      if (event.key === '+' || event.key === '=') zoomTo(zoomRef.current * 1.25)
+      if (event.key === '-') zoomTo(zoomRef.current / 1.25)
+      if (event.key === '0') resetZoom()
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.body.style.overflow = previousOverflow
+      previousFocus?.focus()
+      window.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [open])
+
+  const close = () => {
+    setOpen(false)
+    resetZoom()
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        className="zoomable-image-trigger"
+        aria-label={`Enlarge image: ${alt}`}
+        aria-haspopup="dialog"
+        onClick={() => setOpen(true)}
+      >
+        <img className={className} src={src} alt={alt} loading={loading} />
+      </button>
+      {open && (
+        <div
+          className="image-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Image preview: ${alt}`}
+          onMouseDown={event => {
+            if (event.target === event.currentTarget) close()
+          }}
+        >
+          <div className="image-lightbox-toolbar">
+            <span className="image-lightbox-title">{alt}</span>
+            <div className="image-lightbox-controls">
+              <button type="button" aria-label="Zoom out" onClick={() => zoomTo(zoom / 1.25)}>−</button>
+              <span aria-live="polite">{Math.round(zoom * 100)}%</span>
+              <button type="button" aria-label="Zoom in" onClick={() => zoomTo(zoom * 1.25)}>+</button>
+              <button type="button" onClick={resetZoom}>Reset</button>
+              <button ref={closeButton} type="button" aria-label="Close image preview" onClick={close}><X size={17} /></button>
+            </div>
+          </div>
+          <div
+            className={`image-lightbox-viewport${zoom > 1 ? ' can-pan' : ''}`}
+            onWheel={event => {
+              event.preventDefault()
+              zoomTo(zoom * (event.deltaY < 0 ? 1.15 : 1 / 1.15))
+            }}
+            onPointerDown={event => {
+              if (zoom <= 1) return
+              event.currentTarget.setPointerCapture(event.pointerId)
+              drag.current = {
+                pointerId: event.pointerId,
+                startX: event.clientX,
+                startY: event.clientY,
+                x: offset.x,
+                y: offset.y,
+              }
+            }}
+            onPointerMove={event => {
+              const activeDrag = drag.current
+              if (!activeDrag || activeDrag.pointerId !== event.pointerId) return
+              setOffset({
+                x: activeDrag.x + event.clientX - activeDrag.startX,
+                y: activeDrag.y + event.clientY - activeDrag.startY,
+              })
+            }}
+            onPointerUp={event => {
+              if (drag.current?.pointerId === event.pointerId) drag.current = null
+            }}
+            onPointerCancel={() => { drag.current = null }}
+          >
+            <img
+              className="image-lightbox-image"
+              src={src}
+              alt={alt}
+              draggable={false}
+              style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${zoom})` }}
+            />
+          </div>
+        </div>
+      )}
+    </>
+  )
 }
 
 function PythonOutputView({ output }: { output: PythonOutput }) {
@@ -142,7 +274,7 @@ function PythonOutputView({ output }: { output: PythonOutput }) {
   }
   const data = output.data || {}
   if (typeof data['image/png'] === 'string') {
-    return <img className="python-image-output" src={`data:image/png;base64,${data['image/png']}`} alt="Python-generated plot" />
+    return <ZoomableImage className="python-image-output" src={`data:image/png;base64,${data['image/png']}`} alt="Generated plot" />
   }
   const plotly = data['application/vnd.plotly.v1+json']
   if (plotly && typeof plotly === 'object') {
@@ -165,11 +297,12 @@ function PythonOutputView({ output }: { output: PythonOutput }) {
 }
 
 function PythonExecutionCell({ execution }: { execution: PythonExecution }) {
+  const language = execution.language || 'python'
   const statusLabel = execution.status === 'complete' ? 'Complete' : execution.status === 'error' ? 'Error' : 'Running'
   return (
     <details className={`python-execution-cell ${execution.status}`} open>
-      <summary><Code2 size={14} /><span>Python execution</span><small>{statusLabel}</small></summary>
-      <CodeBlock language="python" code={execution.code} />
+      <summary><Code2 size={14} /><span>{language === 'r' ? 'R execution' : 'Python execution'}</span><small>{statusLabel}</small></summary>
+      <CodeBlock language={language} code={execution.code} />
       {execution.outputs.map((output, index) => <PythonOutputView key={`${execution.id}-${index}`} output={output} />)}
       {execution.error && !execution.outputs.some(output => output.output_type === 'error') && <pre className="python-traceback">{execution.error}</pre>}
     </details>
@@ -193,6 +326,7 @@ function BrowserActionCell({
     download: 'Website download',
     screenshot: 'Website screenshot',
     pdf: 'Website PDF',
+    open_workspace_file: 'Kernel workspace preview',
     close: 'Closed browser session',
   }
   const downloadSize = (action.download_size || 0) < 1024 * 1024
@@ -205,7 +339,7 @@ function BrowserActionCell({
       {action.url && <a className="browser-action-link" href={action.url} target="_blank" rel="noreferrer"><ExternalLink size={13} />{action.url}</a>}
       {action.text && <pre className="browser-action-text">{action.text}</pre>}
       {action.error && <p className="browser-action-error">{action.error}</p>}
-      {action.screenshot && <img className="browser-action-screenshot" src={`data:image/png;base64,${action.screenshot}`} alt={`Screenshot of ${action.title || action.url}`} />}
+      {action.screenshot && <ZoomableImage className="browser-action-screenshot" src={`data:image/png;base64,${action.screenshot}`} alt={`Screenshot of ${action.title || action.url}`} />}
       {action.pdf && <a className="browser-action-download" href={`data:application/pdf;base64,${action.pdf}`} download="vesper-page.pdf"><Download size={14} />Download PDF</a>}
       {action.download_path && <div className="document-artifact-details browser-action-file">
         <strong title={action.download_filename}>{action.download_filename}</strong>
@@ -263,7 +397,7 @@ function DocumentArtifactCell({
         <button type="button" onClick={() => onDownload(asset)}><Download size={14} />Download</button>
       </div>
       {asset.kind === 'map' && (previewUrl
-        ? <img className="map-artifact-preview" src={previewUrl} alt={`Rendered map: ${asset.filename}`} />
+        ? <ZoomableImage className="map-artifact-preview" src={previewUrl} alt={`Rendered map: ${asset.filename}`} />
         : <p className="map-preview-status" role={previewError ? 'alert' : 'status'}>{previewError || 'Loading map preview…'}</p>)}
     </details>
   )
@@ -489,11 +623,123 @@ function normalizeMathDelimiters(markdown: string, isStreaming: boolean) {
     .join('')
 }
 
+type LampFirefly = { size: number; duration: number; delay: number; x: number[]; y: number[] }
+type LampInlineStyle = React.CSSProperties & { [key: `--${string}`]: string | number }
+
+function AnimatedLamp({ isOn, onToggle }: { isOn: boolean; onToggle: () => void }) {
+  const [fireflies] = useState<LampFirefly[]>(() => Array.from({ length: 18 }, () => ({
+    size: Math.random() * 4 + 3,
+    duration: Math.random() * 30 + 35,
+    delay: Math.random() * 3,
+    x: Array.from({ length: 5 }, () => Math.random() * 100),
+    y: Array.from({ length: 5 }, () => Math.random() * 100),
+  })))
+  const [pull, setPull] = useState({ x: 0, y: 0 })
+  const [dragging, setDragging] = useState(false)
+  const drag = useRef<{ pointerId: number; startX: number; startY: number; x: number; y: number } | null>(null)
+
+  function pointerDown(event: React.PointerEvent<HTMLButtonElement>) {
+    drag.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      x: 0,
+      y: 0,
+    }
+    setDragging(true)
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }
+
+  function pointerMove(event: React.PointerEvent<HTMLButtonElement>) {
+    const activeDrag = drag.current
+    if (!activeDrag || activeDrag.pointerId !== event.pointerId) return
+    activeDrag.x = Math.max(-35, Math.min(35, (event.clientX - activeDrag.startX) * 0.3))
+    activeDrag.y = Math.min(180, Math.max(0, event.clientY - activeDrag.startY) * 0.6)
+    setPull({ x: activeDrag.x, y: activeDrag.y })
+  }
+
+  function pointerUp(event: React.PointerEvent<HTMLButtonElement>) {
+    const activeDrag = drag.current
+    if (!activeDrag || activeDrag.pointerId !== event.pointerId) return
+    const pulled = activeDrag.y > 30
+    drag.current = null
+    setDragging(false)
+    setPull({ x: 0, y: 0 })
+    if (pulled) onToggle()
+  }
+
+  function pointerCancel(event: React.PointerEvent<HTMLButtonElement>) {
+    if (drag.current?.pointerId !== event.pointerId) return
+    drag.current = null
+    setDragging(false)
+    setPull({ x: 0, y: 0 })
+  }
+
+  return (
+    <>
+      {isOn && (
+        <div className="lamp-fireflies" aria-hidden="true">
+          {fireflies.map((firefly, index) => {
+            const style: LampInlineStyle = {
+              width: `${firefly.size}px`,
+              height: `${firefly.size}px`,
+              '--duration': `${firefly.duration}s`,
+              '--delay': `${firefly.delay}s`,
+              '--x1': `${firefly.x[0]}vw`,
+              '--x2': `${firefly.x[1]}vw`,
+              '--x3': `${firefly.x[2]}vw`,
+              '--x4': `${firefly.x[3]}vw`,
+              '--x5': `${firefly.x[4]}vw`,
+              '--y1': `${firefly.y[0]}vh`,
+              '--y2': `${firefly.y[1]}vh`,
+              '--y3': `${firefly.y[2]}vh`,
+              '--y4': `${firefly.y[3]}vh`,
+              '--y5': `${firefly.y[4]}vh`,
+            }
+            return <span className="lamp-firefly" key={index} style={style} />
+          })}
+        </div>
+      )}
+      <section className="lamp-side" aria-label="Animated desk lamp">
+        <div className={`lamp-prompt${isOn ? ' is-hidden' : ''}`} aria-hidden="true">
+          <span>Pull to turn on</span><i />
+        </div>
+        <div className="lamp-container">
+          <div className="lamp-glow" />
+          <div className="lamp-head" />
+          <div className="lamp-beam" />
+          <div className="lamp-stem" />
+          <div className="lamp-base" />
+          <div className="lamp-desk-surface" />
+          <svg className="lamp-string-svg" aria-hidden="true">
+            <path d={`M 0 0 L ${pull.x} ${80 + pull.y}`} />
+          </svg>
+          <button
+            type="button"
+            className={`lamp-string-handle${dragging ? ' is-dragging' : ''}`}
+            aria-label={isOn ? 'Pull lamp cord to turn the light off' : 'Pull lamp cord to turn the light on'}
+            aria-pressed={isOn}
+            style={{ transform: `translate(${pull.x}px, ${pull.y}px)` }}
+            onPointerDown={pointerDown}
+            onPointerMove={pointerMove}
+            onPointerUp={pointerUp}
+            onPointerCancel={pointerCancel}
+            onClick={event => {
+              if (event.detail === 0) onToggle()
+            }}
+          />
+        </div>
+      </section>
+    </>
+  )
+}
+
 function AuthScreen({ onAuth }: { onAuth: (token: string, user: User) => void }) {
   const [mode, setMode] = useState<'login' | 'register'>('login')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [loginOpen, setLoginOpen] = useState(false)
+  const [lampOn, setLampOn] = useState(false)
   const heroRef = useRef<HTMLElement>(null)
   const loginDialogRef = useRef<HTMLDialogElement>(null)
   const [prefersReducedMotion] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches)
@@ -568,6 +814,7 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, user: User) => void })
   function openLogin(nextMode: 'login' | 'register' = 'login') {
     setMode(nextMode)
     setError('')
+    setLampOn(false)
     setLoginOpen(true)
   }
 
@@ -579,8 +826,9 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, user: User) => void })
     try {
       const endpoint = mode === 'login' ? '/auth/login' : '/auth/register'
       const res = await fetch(`${API}${endpoint}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-      const result = await res.json()
-      if (!res.ok) throw new Error(result.detail || 'Request failed')
+      const result = await res.json().catch(() => null)
+      if (!res.ok) throw new Error(result?.detail || `Request failed (HTTP ${res.status})`)
+      if (!result) throw new Error('The server returned an invalid response. Please try again.')
       if (mode === 'register') {
         setMode('login')
         setError('Account created. Sign in to continue.')
@@ -718,7 +966,10 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, user: User) => void })
         ref={loginDialogRef}
         className="landing-login-dialog"
         aria-labelledby="landing-login-title"
-        onClose={() => setLoginOpen(false)}
+        onClose={() => {
+          setLoginOpen(false)
+          setLampOn(false)
+        }}
         onKeyDown={event => {
           if (event.key === 'Escape') setLoginOpen(false)
         }}
@@ -726,27 +977,90 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, user: User) => void })
           if (event.target === event.currentTarget) setLoginOpen(false)
         }}
       >
-        <form id="home-login" className="auth-card" onSubmit={submit}>
-          <div className="landing-dialog-topline">
-            <span><VesperLogo className="landing-dialog-logo" /> Vesper by 101</span>
-            <button type="button" className="landing-dialog-close" aria-label="Close sign-in dialog" onClick={() => setLoginOpen(false)}><X size={18} /></button>
-          </div>
-          <div className="landing-form-heading">
-            <h2 id="landing-login-title">{mode === 'login' ? 'Sign in to your workspace' : 'Create your Vesper account'}</h2>
-            <small>{mode === 'login' ? 'Continue where your ideas left off.' : 'A considered workspace for your next idea.'}</small>
-          </div>
-          <div className="auth-tabs">
-            <button type="button" className={mode === 'login' ? 'active' : ''} onClick={() => setMode('login')}>Sign in</button>
-            <button type="button" className={mode === 'register' ? 'active' : ''} onClick={() => setMode('register')}>Create account</button>
-          </div>
-          {mode === 'register' && <label>Username<input name="username" minLength={2} autoComplete="username" required /></label>}
-          <label>Email<input name="email" type="email" autoComplete="email" required /></label>
-          <label>Password<input name="password" type="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'} minLength={8} required /></label>
-          {mode === 'register' && <label>Confirm password<input name="confirm_password" type="password" autoComplete="new-password" minLength={8} required /></label>}
-          {error && <div className={error.includes('created') ? 'auth-note' : 'auth-error'} role="alert">{error}</div>}
-          <button className="primary-button" disabled={busy}>{busy ? 'Working…' : mode === 'login' ? 'Enter Vesper' : 'Create account'}</button>
-          <p className="landing-form-footnote">Your workspace, ready when you are.</p>
-        </form>
+        <div className={`lamp-login-room${lampOn ? ' is-on' : ''}`}>
+          <div className="lamp-room-light" aria-hidden="true" />
+          <AnimatedLamp isOn={lampOn} onToggle={() => setLampOn(on => !on)} />
+          <button
+            type="button"
+            className="landing-dialog-close lamp-dialog-close"
+            aria-label="Close sign-in dialog"
+            onClick={() => setLoginOpen(false)}
+          >
+            <X size={18} />
+          </button>
+          <form
+            id="home-login"
+            className="auth-card lamp-login-form"
+            onSubmit={submit}
+            aria-hidden={!lampOn}
+            inert={!lampOn}
+          >
+            <div className="glass-line" />
+            <div className="login-heading">
+              <h2 id="landing-login-title">{mode === 'login' ? 'Welcome Back' : 'Create Your Account'}</h2>
+              <p>{mode === 'login' ? 'Enter your details to access your account' : 'Create your Vesper workspace'}</p>
+            </div>
+            <div className="inputs lamp-inputs">
+              {mode === 'register' && (
+                <label className="input-wrap">
+                  <span className="input-icon user-icon" aria-hidden="true" />
+                  <input name="username" minLength={2} autoComplete="username" placeholder="Username" aria-label="Username" required />
+                </label>
+              )}
+              <label className="input-wrap">
+                <span className="input-icon mail-icon" aria-hidden="true" />
+                <input name="email" type="email" autoComplete="email" placeholder="Email Address" aria-label="Email Address" required />
+              </label>
+              <label className="input-wrap">
+                <span className="input-icon lock-icon" aria-hidden="true" />
+                <input
+                  name="password"
+                  type="password"
+                  autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                  minLength={8}
+                  placeholder="Password"
+                  aria-label="Password"
+                  required
+                />
+              </label>
+              {mode === 'register' && (
+                <label className="input-wrap">
+                  <span className="input-icon lock-icon" aria-hidden="true" />
+                  <input name="confirm_password" type="password" autoComplete="new-password" minLength={8} placeholder="Confirm Password" aria-label="Confirm Password" required />
+                </label>
+              )}
+            </div>
+            {error && <div className={`lamp-auth-message ${error.includes('created') ? 'is-note' : ''}`} role="alert">{error}</div>}
+            <button className="sign-in" type="submit" disabled={busy}>
+              {busy ? 'Working…' : mode === 'login' ? 'Sign In' : 'Create Account'}
+            </button>
+            <div className="divider">
+              <span />
+              <b>OR CONTINUE WITH</b>
+              <span />
+            </div>
+            <div className="socials">
+              <button className="social-btn" type="button" aria-label="Google sign-in placeholder">
+                <span className="google-icon" aria-hidden="true">G</span> Google
+              </button>
+              <button className="social-btn" type="button" aria-label="GitHub sign-in placeholder">
+                <span className="github-icon" aria-hidden="true">●</span> GitHub
+              </button>
+            </div>
+            <p className="lamp-auth-switch">
+              {mode === 'login' ? 'New to Vesper?' : 'Already have an account?'}
+              <button
+                type="button"
+                onClick={() => {
+                  setMode(mode === 'login' ? 'register' : 'login')
+                  setError('')
+                }}
+              >
+                {mode === 'login' ? 'Create account' : 'Sign in'}
+              </button>
+            </p>
+          </form>
+        </div>
       </dialog>
     </main>
   )
@@ -816,7 +1130,7 @@ function MessageView({ message, canManage, onCopy, onEdit, onDelete }: { message
             <div className="message-attachments" aria-label="Attached images">
               {message.attachments.map(attachment => (
                 <figure key={attachment.id || `${attachment.name}-${attachment.data_url.slice(-16)}`}>
-                  <img src={attachment.data_url} alt={attachment.name} loading="lazy" />
+                  <ZoomableImage src={attachment.data_url} alt={attachment.name} loading="lazy" />
                   <figcaption>{attachment.name}</figcaption>
                 </figure>
               ))}
@@ -951,14 +1265,14 @@ function App() {
         setTerminalEntries(current => current.map(item => item.running
           ? { ...item, stderr: 'Terminal disconnected before the command finished.', exit_code: 2, running: false }
           : item))
-        setPythonError(current => current || 'Python session disconnected. Check the backend and reconnect.')
+        setPythonError(current => current || 'Python/R session disconnected. Check the backend and reconnect.')
         pythonSocketRef.current = null
       }
     }
     socket.onerror = () => {
       if (!cancelled) {
         setTerminalBusy(false)
-        setPythonError('Python session connection failed. Check the backend and Docker Engine.')
+        setPythonError('Python/R session connection failed. Check the backend and Docker Engine.')
       }
     }
     socket.onmessage = event => {
@@ -968,6 +1282,7 @@ function App() {
         execution_id?: string
         code?: string
         source?: string
+        language?: string
         output?: PythonOutput
         execution?: PythonExecution
         status?: string
@@ -998,7 +1313,7 @@ function App() {
         const code = update.code
         setPythonExecutions(current => current.some(item => item.id === executionId)
           ? current
-          : [...current, { id: executionId, code, source: 'assistant', status: 'running', outputs: [], error: '', created_at: new Date().toISOString() }])
+          : [...current, { id: executionId, code, source: 'assistant', language: update.language || 'python', status: 'running', outputs: [], error: '', created_at: new Date().toISOString() }])
       } else if (update.type === 'output' && update.execution_id && update.output) {
         const output = update.output
         setPythonExecutions(current => current.map(item => item.id === update.execution_id
@@ -1055,10 +1370,10 @@ function App() {
         setTerminalBusy(false)
       } else if (update.type === 'restarted') {
         setPythonError('')
-        setPythonNotice('Python kernel restarted; variables were cleared.')
+        setPythonNotice('Python and R kernels restarted; variables were cleared.')
       } else if (update.type === 'cleaned') {
         setPythonError('')
-        setPythonNotice('Python kernel and uploaded files were removed.')
+        setPythonNotice('Python and R kernels and uploaded files were removed.')
         setInternetAccessEnabled(false)
         setInternetAccessBusy(false)
         setTerminalEntries([])
@@ -1146,7 +1461,7 @@ function App() {
   function sendPythonAction(action: 'restart' | 'interrupt' | 'cleanup') {
     const socket = pythonSocketRef.current
     if (!socket || socket.readyState !== WebSocket.OPEN) {
-      setPythonError('Python session is not connected yet. Try again in a moment.')
+      setPythonError('Python/R session is not connected yet. Try again in a moment.')
       return
     }
     setPythonError('')
@@ -1765,7 +2080,7 @@ function App() {
   return (
     <div className={`app-shell ${sidebarOpen ? '' : 'sidebar-collapsed'}`}>
       <aside className="sidebar">
-        <div className="sidebar-top"><button className="collapse-button" onClick={() => setSidebarOpen(v => !v)} title="Collapse sidebar"><ChevronLeft size={17} /></button><div className="brand"><VesperLogo className="sidebar-logo" /><span>Vesper</span></div></div>
+        <div className="sidebar-top"><button className="collapse-button" onClick={() => setSidebarOpen(v => !v)} title="Collapse sidebar"><ChevronLeft size={17} /></button><div className="brand"><VesperLogo className="sidebar-logo" chat /><span>Vesper</span></div></div>
         <button className="new-chat" onClick={newChat}><Plus size={17} /><span>New chat</span></button>
         <div className="search-box"><Search size={15} /><input aria-label="Search conversations" placeholder="Search" value={search} onChange={e => setSearch(e.target.value)} /></div>
         <nav className="conversation-list">
@@ -1781,7 +2096,7 @@ function App() {
           shouldAutoScrollRef.current = scrollHeight - scrollTop - clientHeight <= 100
         }}>
           {timeline.length === 0
-            ? <div className="welcome"><VesperLogo className="welcome-logo" /><h1>Intelligence at your fingertips.</h1><p>Explore ideas, solve problems, write code, and think deeper.</p><div className="prompt-grid">{[['Design a system','Sketch a clear architecture for a small collaborative workspace'],['Review my code','Help me find edge cases and improve maintainability'],['Explain a concept','Explain an advanced topic with practical examples'],['Write something','Draft a concise technical document or thoughtful email']].map(([title,prompt]) => <button key={title} onClick={() => send(prompt)}><strong>{title}</strong><span>{prompt}</span></button>)}</div></div>
+            ? <div className="welcome"><VesperLogo className="welcome-logo" chat /><h1>Intelligence at your fingertips.</h1><p>Explore ideas, solve problems, write code, and think deeper.</p><div className="prompt-grid">{[['Design a system','Sketch a clear architecture for a small collaborative workspace'],['Review my code','Help me find edge cases and improve maintainability'],['Explain a concept','Explain an advanced topic with practical examples'],['Write something','Draft a concise technical document or thoughtful email']].map(([title,prompt]) => <button key={title} onClick={() => send(prompt)}><strong>{title}</strong><span>{prompt}</span></button>)}</div></div>
             : <div className="message-list">
               {timeline.map(entry => entry.type === 'message'
                 ? <MessageView key={`${entry.message.role}-${entry.message.id}`} message={entry.message} canManage={isConversationOwner} onCopy={() => navigator.clipboard.writeText(entry.message.content)} onEdit={() => editMessage(entry.message)} onDelete={() => deleteMessage(entry.message)} />
@@ -1810,7 +2125,7 @@ function App() {
                     <button type="button" onClick={() => sendPythonAction('interrupt')} disabled={!pythonConnected}><Square size={13} />Interrupt</button>
                     <button type="button" onClick={() => sendPythonAction('restart')} disabled={!pythonConnected}><RotateCcw size={13} />Restart</button>
                     <button type="button" onClick={() => { if (window.confirm('Remove this kernel session and its uploaded files?')) sendPythonAction('cleanup') }} disabled={!pythonConnected}><Trash2 size={13} />Delete session</button>
-                    <button type="button" onClick={() => pythonFileInputRef.current?.click()} disabled={!activeId || pythonFileBusy}><Upload size={13} />{pythonFileBusy ? 'Uploading…' : 'Upload data'}</button>
+                    <button type="button" title="Upload CSV or Excel files up to 128 MB each (128 MB total per conversation)" onClick={() => pythonFileInputRef.current?.click()} disabled={!activeId || pythonFileBusy}><Upload size={13} />{pythonFileBusy ? 'Uploading…' : 'Upload data'}</button>
                   </>}
                   <button type="button" onClick={() => void exportPythonNotebook()} disabled={!activeId}><Download size={13} />Export notebook</button>
                 </div>
@@ -1852,7 +2167,7 @@ function App() {
                     </form>
                     </>
                     : <p className="python-panel-notice">Only the conversation owner can run terminal commands.</p>}
-                  <p className="linux-terminal-note">30-second limit · 64 KB output · browser downloads are shared from /uploads · files are shared with Python · download up to 20 MB from /workspace, /uploads, or /tmp · no interactive TTY</p>
+                  <p className="linux-terminal-note">30-second limit · 64 KB output · browser downloads are shared from /uploads · files are shared with Python and R · download up to 128 MB from /workspace, /uploads, or /tmp · no interactive TTY</p>
                 </div>}
               {pythonError && <p className="python-panel-error" role="status">{pythonError}</p>}
               {pythonNotice && <p className="python-panel-notice" role="status">{pythonNotice}</p>}
@@ -1863,7 +2178,7 @@ function App() {
             <div className="pending-images" aria-label={`${pendingImages.length} attached images`}>
               {pendingImages.map(image => (
                 <div className="pending-image" key={image.id}>
-                  <img src={image.previewUrl} alt={image.file.name} />
+                  <ZoomableImage src={image.previewUrl} alt={image.file.name} />
                   <span title={image.file.name}>{image.file.name}</span>
                   <button type="button" aria-label={`Remove ${image.file.name}`} disabled={streaming} onClick={() => removePendingImage(image.id)}><X size={14} /></button>
                 </div>
@@ -1954,7 +2269,7 @@ function App() {
                   </div>
                 )}
               </div>
-              <button type="button" className={`attach-button python-toggle ${pythonPanelOpen ? 'active' : ''}`} onClick={() => void togglePythonPanel()} title="Python session controls" aria-label="Python session controls" aria-expanded={pythonPanelOpen}><Code2 size={17} /></button>
+              <button type="button" className={`attach-button python-toggle ${pythonPanelOpen ? 'active' : ''}`} onClick={() => void togglePythonPanel()} title="Python and R session controls" aria-label="Python and R session controls" aria-expanded={pythonPanelOpen}><Code2 size={17} /></button>
               <button type="button" className={`attach-button browser-toggle ${browserMode ? 'active' : ''}`} onClick={() => setBrowserMode(mode => !mode)} title="Use the browser for the next message" aria-label="Use browser for the next message" aria-pressed={browserMode} disabled={streaming}><Globe2 size={16} /><span className="browser-toggle-label">Browser</span></button>
               <label className={`saved-credential-toggle ${useSavedCredentials ? 'active' : ''}`} title="Allow saved credentials for an explicitly requested login in this message">
                 <input type="checkbox" checked={useSavedCredentials} onChange={event => setUseSavedCredentials(event.target.checked)} disabled={streaming} />
