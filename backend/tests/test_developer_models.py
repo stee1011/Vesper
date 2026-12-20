@@ -216,6 +216,200 @@ class DeveloperModelRegistryTests(unittest.TestCase):
         self.assertEqual(options[0]["name"], "Managed Nemotron")
         self.assertNotIn("api_key", options[0])
 
+    def test_builtin_google_models_cannot_be_registered_as_duplicates(self):
+        for model_id in (
+            "gemini-4-hydrogen",
+            "gemma-4-31b-it",
+            "openai/gpt-oss-120b",
+        ):
+            with self.subTest(model_id=model_id):
+                with self.assertRaises(HTTPException) as error:
+                    create_registered_model(
+                        SystemModelCreate(
+                            model_id=model_id,
+                            name=f"Duplicate {model_id}",
+                            api_url="https://example.com/v1/chat/completions",
+                            api_key="duplicate-secret",
+                            tier="premium",
+                        ),
+                        self.db,
+                        self.admin,
+                    )
+
+                self.assertEqual(error.exception.status_code, 409)
+
+    def test_gemma_model_uses_shared_credentials_and_compatible_tools(self):
+        from app.schemas.schemas import MessageCreate
+
+        model_id = "gemma-4-31b-it"
+        conversation = Conversation(user_id=self.admin.id, model=model_id)
+        self.db.add(conversation)
+        self.db.commit()
+        request_record = {}
+
+        class FakeResponse:
+            status_code = 200
+
+            async def aread(self):
+                return b""
+
+            async def aiter_lines(self):
+                yield 'data: {"choices":[{"delta":{"content":"Gemma response"},"finish_reason":"stop"}]}'
+                yield "data: [DONE]"
+
+        class FakeStream:
+            async def __aenter__(self):
+                return FakeResponse()
+
+            async def __aexit__(self, *_):
+                return False
+
+        class FakeClient:
+            def __init__(self, **_):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_):
+                return False
+
+            def stream(self, method, url, headers, json):
+                request_record.update(method=method, url=url, headers=headers, body=json)
+                return FakeStream()
+
+        async def consume():
+            with (
+                patch.object(routes.settings, "gemini_api_key", "test-google-key"),
+                patch.object(
+                    routes.settings,
+                    "gemini_api_url",
+                    "https://google.example/v1/chat/completions",
+                ),
+                patch.object(routes, "premium_enabled", return_value=True),
+                patch.object(routes.httpx, "AsyncClient", FakeClient),
+            ):
+                response = await routes.stream_message(
+                    conversation.id,
+                    MessageCreate(content="Check the configured Gemini variant"),
+                    self.db,
+                    self.admin,
+                )
+                return "".join([
+                    item.decode() if isinstance(item, bytes) else item
+                    async for item in response.body_iterator
+                ])
+
+        import asyncio
+
+        events = asyncio.run(consume())
+        generate_tool = next(
+            tool
+            for tool in request_record["body"]["tools"]
+            if tool["function"]["name"] == "generate_document"
+        )
+        cell_schema = (
+            generate_tool["function"]["parameters"]["properties"]["sheets"]["items"]
+            ["properties"]["rows"]["items"]["items"]
+        )
+
+        self.assertEqual(request_record["url"], "https://google.example/v1/chat/completions")
+        self.assertEqual(request_record["headers"]["Authorization"], "Bearer test-google-key")
+        self.assertEqual(request_record["body"]["model"], model_id)
+        self.assertEqual(
+            cell_schema["anyOf"],
+            [
+                {"type": "string"},
+                {"type": "number"},
+                {"type": "boolean"},
+                {"type": "null"},
+            ],
+        )
+        self.assertNotIn("reasoning_effort", request_record["body"])
+        self.assertIn("Gemma response", events)
+
+    def test_groq_model_uses_shared_credentials_and_openai_tools(self):
+        from app.schemas.schemas import MessageCreate
+
+        model_id = settings.groq_model
+        conversation = Conversation(user_id=self.admin.id, model=model_id)
+        self.db.add(conversation)
+        self.db.commit()
+        request_record = {}
+
+        class FakeResponse:
+            status_code = 200
+
+            async def aread(self):
+                return b""
+
+            async def aiter_lines(self):
+                yield 'data: {"choices":[{"delta":{"content":"Groq response"},"finish_reason":"stop"}]}'
+                yield "data: [DONE]"
+
+        class FakeStream:
+            async def __aenter__(self):
+                return FakeResponse()
+
+            async def __aexit__(self, *_):
+                return False
+
+        class FakeClient:
+            def __init__(self, **_):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_):
+                return False
+
+            def stream(self, method, url, headers, json):
+                request_record.update(method=method, url=url, headers=headers, body=json)
+                return FakeStream()
+
+        async def consume():
+            with (
+                patch.object(routes.settings, "groq_api_key", "test-groq-key"),
+                patch.object(
+                    routes.settings,
+                    "groq_api_url",
+                    "https://groq.example/v1/chat/completions",
+                ),
+                patch.object(routes, "premium_enabled", return_value=True),
+                patch.object(routes.httpx, "AsyncClient", FakeClient),
+            ):
+                response = await routes.stream_message(
+                    conversation.id,
+                    MessageCreate(content="Check the configured Groq model"),
+                    self.db,
+                    self.admin,
+                )
+                return "".join([
+                    item.decode() if isinstance(item, bytes) else item
+                    async for item in response.body_iterator
+                ])
+
+        import asyncio
+
+        events = asyncio.run(consume())
+        generate_tool = next(
+            tool
+            for tool in request_record["body"]["tools"]
+            if tool["function"]["name"] == "generate_document"
+        )
+        cell_schema = (
+            generate_tool["function"]["parameters"]["properties"]["sheets"]["items"]
+            ["properties"]["rows"]["items"]["items"]
+        )
+
+        self.assertEqual(request_record["url"], "https://groq.example/v1/chat/completions")
+        self.assertEqual(request_record["headers"]["Authorization"], "Bearer test-groq-key")
+        self.assertEqual(request_record["body"]["model"], model_id)
+        self.assertEqual(cell_schema["type"], ["string", "number", "boolean", "null"])
+        self.assertEqual(request_record["body"]["reasoning_effort"], "medium")
+        self.assertIn("Groq response", events)
+
 
 if __name__ == "__main__":
     unittest.main()

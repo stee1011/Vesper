@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vesper — Intelligence Beyond the Known Universe</title>
+<meta name="description" content="Vesper: a new dimension of thinking, creating, and exploring.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,200;12..96,400;12..96,700;12..96,800&family=JetBrains+Mono:wght@300;400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<!-- LOADER -->
+<div id="loader"><div class="ld-mark"><img src="assets/mark101.jpg" alt="101"><img src="assets/mark101.jpg" alt="" class="g1"><img src="assets/mark101.jpg" alt="" class="g2"></div><div class="ld-num"><span id="ldn">000</span><i>%</i></div><div class="ld-line"><b></b></div></div>
+
+<div id="cur-dot"></div><div id="cur-ring"><span></span></div>
+<canvas id="space" aria-hidden="true"></canvas>
+<div class="grain" aria-hidden="true"></div>
+
+<header class="nav">
+  <a class="brand" href="#void" data-mag><img src="assets/logo.png" alt="">VESPER</a>
+  <nav>
+    <a href="#signal" data-mag>01 Signal</a><a href="#intel" data-mag>02 Intelligence</a><a href="#interface" data-mag>03 Interface</a><a href="#horizon" data-mag>04 Horizon</a>
+  </nav>
+  <div class="prog"><b id="prog"></b></div>
+</header>
+
+<main>
+<!-- 01 THE VOID -->
+<section id="void" class="hero">
+  <div class="hero-img"><img src="assets/hero.jpg" alt="Sunrise breaking over the curve of a dark planet"></div>
+  <div class="hero-glow"></div>
+  <div class="label tl">01 — The Void</div>
+  <div class="label tr">Signal ◦ 0.00 ly</div>
+  <h1 class="mega" aria-label="Vesper"><span class="chars">VESPER</span></h1>
+  <div class="hero-copy">
+    <p class="kicker"><span class="ln">THE UNIVERSE IS VAST.</span><span class="ln">INTELLIGENCE SHOULD BE TOO.</span></p>
+    <p class="sub">Meet Vesper. A new dimension of thinking, creating, and exploring.</p>
+  </div>
+  <a href="#signal" class="scroll-ind" data-mag><i></i><span>Descend</span></a>
+</section>
+
+<!-- 02 THE SIGNAL -->
+<section id="signal" class="signal">
+  <div class="sig-stage">
+    <div class="sig-img"><img src="assets/earth.jpg" alt="Earth's horizon from orbit" loading="lazy"></div>
+    <div class="sig-shade"></div>
+    <div class="label tl">02 — The Signal</div>
+    <p class="sig-text" id="sigText">Somewhere between curiosity and the unknown, a new intelligence emerged.</p>
+    <p class="sig-sub">Reasoning. Creativity. Exploration. Discovery.<br>One interface, held together by a single signal.</p>
+  </div>
+</section>
+
+<!-- 03 INTELLIGENCE -->
+<section id="intel" class="intel">
+  <div class="label tl fixed-l">03 — A New Form of Intelligence</div>
+  <div class="track">
+    <article class="pnl p1"><span class="ghost">THINK</span>
+      <div class="art"><img src="assets/moon_disc.png" alt="The Moon" loading="lazy"></div>
+      <div class="txt"><small>I / V</small><h2>Think</h2><p>Advanced reasoning that holds a thousand threads at once, then pulls the one that matters.</p></div></article>
+    <article class="pnl p2"><span class="ghost">CREATE</span>
+      <div class="art"><img src="assets/moon_from_earth.jpeg" alt="A red moon framed by a tree" loading="lazy"></div>
+      <div class="txt"><small>II / V</small><h2>Create</h2><p>Ideas, code and prose, shaped from nothing in the dark.</p></div></article>
+    <article class="pnl p3"><span class="ghost">EXPLORE</span>
+      <div class="art"><img src="assets/earth.jpg" alt="Earth from space" loading="lazy"></div>
+      <div class="txt"><small>III / V</small><h2>Explore</h2><p>Research that travels farther than a search ever could.</p></div></article>
+    <article class="pnl p4"><span class="ghost">ANALYZE</span>
+      <div class="art"><img src="assets/hero.jpg" alt="Light breaking over a horizon" loading="lazy"></div>
+      <div class="txt"><small>IV / V</small><h2>Analyze</h2><p>Patterns surface from data the way light surfaces from an edge.</p></div></article>
+    <article class="pnl p5"><span class="ghost">BUILD</span>
+      <div class="art"><img src="assets/rocket.jpg" alt="Rocket launching into orbit" loading="lazy"></div>
+      <div class="txt"><small>V / V</small><h2>Build</h2><p>From first spark to working project. Ignition, then ascent.</p></div></article>
+  </div>
+</section>
+
+<div class="marq" aria-hidden="true"><div class="marq-in"><span>THINK ✦ CREATE ✦ EXPLORE ✦ ANALYZE ✦ BUILD ✦ </span><span>THINK ✦ CREATE ✦ EXPLORE ✦ ANALYZE ✦ BUILD ✦ </span></div></div>
+<!-- 04 INTERFACE -->
+<section id="interface" class="ui">
+  <div class="label tl">04 — The Interface</div>
+  <h2 class="ui-title"><span class="ln">A quiet room</span><span class="ln">at the edge of everything.</span></h2>
+  <div class="shot" id="shot">
+    <div class="shot-frame" id="win"><img src="assets/ui.jpg" alt="The Vesper chat workspace" loading="lazy" width="1440" height="960"><i class="scan"></i><i class="glare"></i></div>
+    <div class="call c1"><b></b><span>Pick your model<em>Inkling 2 Mini</em></span></div>
+    <div class="call c2"><b></b><span>Let it browse<em>Browser agent</em></span></div>
+    <div class="call c3"><b></b><span>Stay signed in<em>Saved login</em></span></div>
+  </div>
+</section>
+
+<!-- 05 BEYOND THE HORIZON -->
+<section id="horizon" class="horizon">
+  <div class="hz-stage">
+    <div class="label tl">05 — Beyond the Horizon</div>
+    <h2 class="hz-big hz-a">BEYOND</h2>
+    <h2 class="hz-big hz-b">THE HORIZON</h2>
+    <p class="hz-copy" id="hz1">Vesper is not a chatbot.</p>
+    <p class="hz-copy" id="hz2">It is an environment for exploring ideas, and building what comes next.</p>
+    <div class="hz-meta"><span id="hzDist">0.0</span> AU from the known</div>
+  </div>
+</section>
+
+<!-- 06 ARRIVAL -->
+<section id="arrival" class="arrival">
+  <div class="label tl">06 — The Arrival</div>
+  <h2 class="arr-h"><span class="ln">THE NEXT FRONTIER</span><span class="ln">IS <em>INTELLIGENCE.</em></span></h2>
+  <p class="arr-p">Your universe of possibilities begins here.</p>
+  <div class="stamp"><img src="assets/mark101.jpg" alt="101 mark" loading="lazy"></div>
+  <a href="#" class="cta" data-mag id="cta"><span class="fill"></span><span class="t"><span>ENTER VESPER</span><span>ENTER VESPER</span></span><svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></a>
+  <footer><span>© 2026 Vesper</span><span>Intelligence beyond the known universe</span><span>Back to the void ↑</span></footer>
+</section>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/ScrollTrigger.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="script.js"></script>
+<script>
+  document.getElementById('cta')?.addEventListener('click', () => {
+    window.parent.postMessage('vesper:open-login', '*');
+  });
+</script>
+</body>
+</html>

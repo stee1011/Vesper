@@ -18,8 +18,18 @@ from ..core.dependencies import get_current_user
 from ..core.security import hash_password, verify_password, create_access_token
 from ..core.persona import SYSTEM_INSTRUCTIONS
 from ..core.multimodal import build_multimodal_content
-from ..core.model_requests import apply_model_overrides
-from ..core.model_registry import decrypt_api_key, get_registered_model, is_developer, supports_images
+from ..core.model_requests import apply_model_overrides, normalize_gemini_tool_schemas
+from ..core.model_registry import (
+    decrypt_api_key,
+    google_model_options,
+    groq_model_options,
+    get_registered_model,
+    is_developer,
+    is_gemma_model,
+    is_groq_model,
+    is_google_model,
+    supports_images,
+)
 from ..core.browser_credentials import decrypt_browser_credential, encrypt_browser_credential
 from ..core.browser_runtime import BrowserRuntimeUnavailable, browser_manager
 from ..core.document_runtime import DocumentRuntimeUnavailable, document_manager
@@ -198,17 +208,31 @@ def premium_enabled(db: Session, user: User) -> bool:
 
 def validate_model_access(model: str, db: Session, user: User) -> None:
     registered_model = get_registered_model(db, model)
-    if model not in {
-        settings.nvidia_model,
-        settings.nemotron_model,
-        settings.minimax_model,
-        settings.premium_model,
-    } and registered_model is None:
+    if (
+        model not in {
+            settings.nvidia_model,
+            settings.nemotron_model,
+            settings.minimax_model,
+            settings.premium_model,
+        }
+        and not is_google_model(model)
+        and not is_groq_model(model)
+        and registered_model is None
+    ):
         raise HTTPException(status_code=400, detail="Unsupported model")
     requires_premium = (
         registered_model.tier == "premium"
         if registered_model
-        else model in {settings.nemotron_model, settings.minimax_model, settings.premium_model}
+        else (
+            is_google_model(model)
+            or is_groq_model(model)
+            or model
+            in {
+                settings.nemotron_model,
+                settings.minimax_model,
+                settings.premium_model,
+            }
+        )
     )
     if requires_premium and not premium_enabled(db, user):
         raise HTTPException(status_code=403, detail="Unlock premium access before selecting this model")
@@ -300,6 +324,8 @@ def models(db: Session = Depends(get_db), user: User = Depends(get_current_user)
         model["id"]: model
         for model in [
             {"id": settings.nvidia_model, "name": "Inkling 2 Mini", "tier": "standard", "description": "Balanced everyday assistant", "supports_images": True},
+            *google_model_options(),
+            *groq_model_options(),
             {"id": settings.nemotron_model, "name": "Nemotron 3.5 Super VL", "tier": "premium", "description": "NVIDIA · Vision and text", "supports_images": True},
             {"id": settings.minimax_model, "name": "Minimax M3.1 Flash", "tier": "premium", "description": "NVIDIA · Flash model", "supports_images": False},
             {"id": settings.premium_model, "name": "Step 5 Preview", "tier": "premium", "description": "StepFun · Preview model", "supports_images": True},
@@ -756,13 +782,26 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
         failure_message = ""
         truncation_message = "The model reached its output-token limit before completing a final answer. Increase Max tokens in Settings and try again."
         try:
-            api_key = decrypt_api_key(registered_model) if registered_model else (
-                settings.nemotron_api_key or settings.nvidia_api_key
-                if model == settings.nemotron_model
-                else settings.nvidia_api_key
-            )
+            if registered_model:
+                api_key = decrypt_api_key(registered_model)
+            elif is_google_model(model):
+                api_key = settings.gemini_api_key
+            elif is_groq_model(model):
+                api_key = settings.groq_api_key
+            elif model == settings.nemotron_model:
+                api_key = settings.nemotron_api_key or settings.nvidia_api_key
+            else:
+                api_key = settings.nvidia_api_key
             if not api_key:
-                failure_message = "NVIDIA_API_KEY or NEMOTRON_API_KEY is not configured on the server."
+                failure_message = (
+                    "GEMINI_API_KEY is not configured on the server."
+                    if is_google_model(model)
+                    else (
+                        "GROQ_API_KEY is not configured on the server."
+                        if is_groq_model(model)
+                        else "NVIDIA_API_KEY or NEMOTRON_API_KEY is not configured on the server."
+                    )
+                )
                 yield f"event: error\ndata: {failure_message}\n\n"
                 assistant.status = "error"
                 db.commit()
@@ -1060,7 +1099,7 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                 settings.minimax_model,
                 settings_row.reasoning_effort if settings_row else "medium",
                 nemotron_model=settings.nemotron_model,
-                custom_model=registered_model is not None,
+                custom_model=registered_model is not None or is_gemma_model(model),
             )
             async with httpx.AsyncClient(timeout=httpx.Timeout(120.0)) as client:
                 browser_action_count = 0
@@ -1078,7 +1117,11 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                         available_tools.append(read_skill_tool)
                     request_body = {
                         **request_base,
-                        "tools": available_tools,
+                        "tools": (
+                            normalize_gemini_tool_schemas(available_tools)
+                            if is_google_model(model)
+                            else available_tools
+                        ),
                         "tool_choice": (
                             {"type": "function", "function": {"name": "browser_action"}}
                             if force_browser_tool and browser_action_count == 0
@@ -1092,7 +1135,13 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                     last_activity_label = ""
                     async with client.stream(
                         "POST",
-                        registered_model.api_url if registered_model else settings.nvidia_api_url,
+                        registered_model.api_url
+                        if registered_model
+                        else settings.gemini_api_url
+                        if is_google_model(model)
+                        else settings.groq_api_url
+                        if is_groq_model(model)
+                        else settings.nvidia_api_url,
                         headers=headers,
                         json=request_body,
                     ) as response:

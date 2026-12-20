@@ -4994,7 +4994,27 @@ html[data-theme="dark"] .app-shell textarea:focus-visible {
   .lamp-container {
     transform: scale(0.78);
   }
+}
 
+.mini-landing-page {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  background: #02030a;
+}
+
+.mini-landing-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+@media (max-width: 480px) {
   .lamp-login-form {
     padding: 30px 22px;
   }

@@ -76,7 +76,7 @@ flowchart TB
     Uploads[("Per-conversation Docker volume<br/>read-only /uploads in the kernel")]
   end
 
-  Provider["Configured hosted model API<br/>NVIDIA or registered OpenAI-compatible provider"]
+  Provider["Configured hosted model API<br/>NVIDIA, Gemini, or registered OpenAI-compatible provider"]
   Websites["Public websites<br/>or exact user-approved localhost origins"]
   User --> SPA
   Nginx -->|"built HTML, CSS, JS"| SPA
@@ -285,7 +285,7 @@ Copy-Item .env.example .env
 notepad .env
 ```
 
-In `backend/.env`, set `NVIDIA_API_KEY` and replace `JWT_SECRET` with a long, random value. To use Nemotron 3.5 Super VL, set `NEMOTRON_API_KEY` (or use the shared NVIDIA key). `PREMIUM_ACCESS_CODE` is optional and enables the premium-model unlock code. Keep these values private and do not commit `.env`.
+In `backend/.env`, set `NVIDIA_API_KEY` and replace `JWT_SECRET` with a long, random value. To use the built-in Google premium models, set `GEMINI_API_KEY` from Google AI Studio; Vesper uses Google's OpenAI-compatible chat-completions endpoint and the same key for Gemini 3.5 Flash-Lite, Gemini 4 Hydrogen, Neon, Carbon, Helium, and the Gemma 4 26B A4B and 31B chat models returned by the configured API. These models accept image input and support Vesper's tool calls. Gemma requests omit Gemini-only reasoning controls. To use GPT-OSS 120B, set `GROQ_API_KEY`; it uses Groq's OpenAI-compatible endpoint and is text-only. Availability and billing depend on each provider account. To use Nemotron 3.5 Super VL, set `NEMOTRON_API_KEY` (or use the shared NVIDIA key). `PREMIUM_ACCESS_CODE` is optional and enables the premium-model unlock code. Keep these values private and do not commit `.env`.
 
 After signing in with the address configured in `DEVELOPER_EMAIL`, open **Developer** in the sidebar to register models system-wide or manage shared skills. Add an OpenAI-compatible chat-completions URL, model ID, API key, access tier, and optional vision support. Registered keys are encrypted in the system database and never returned by its API; set a persistent `MODEL_KEY_ENCRYPTION_KEY` (generate one with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`). When unset, Vesper derives the encryption key from `JWT_SECRET`, so changing that secret will make saved provider keys unreadable. Registering the built-in Nemotron ID there lets you manage its key in the Developer page instead of `NEMOTRON_API_KEY`. In **Shared skills**, add reusable Markdown playbooks up to 40,000 characters and enable them for all models; models receive a concise skill catalog and load relevant instructions on demand. Chat activity labels report actions such as running Python or browsing, not private chain-of-thought; provider-supplied reasoning is shown separately when available.
 

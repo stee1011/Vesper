@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
-import { ArrowRight, Check, ChevronDown, ChevronLeft, Code2, Copy, Crown, Download, Edit3, ExternalLink, FileText, Globe2, Image as ImageIcon, LockKeyhole, LogOut, Menu, MessageSquare, Mic, MoreHorizontal, Paperclip, Plus, RotateCcw, Search, Send, Settings, ShieldCheck, Sparkles, Square, ThumbsDown, ThumbsUp, Trash2, Upload, UserRound, Video, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronLeft, Code2, Copy, Crown, Download, Edit3, ExternalLink, FileText, Globe2, Image as ImageIcon, LockKeyhole, LogOut, Menu, MessageSquare, Mic, MoreHorizontal, Paperclip, Plus, RotateCcw, Search, Send, Settings, ShieldCheck, Sparkles, Square, ThumbsDown, ThumbsUp, Trash2, Upload, UserRound, Video, X } from 'lucide-react'
 import hljs from 'highlight.js/lib/core'
 import bash from 'highlight.js/lib/languages/bash'
 import css from 'highlight.js/lib/languages/css'
@@ -21,7 +21,6 @@ import DeveloperModels from './DeveloperModels.tsx'
 import BrowserAccessSettings from './BrowserAccessSettings.tsx'
 
 const DiagramView = lazy(() => import('./FlowchartView.tsx'))
-const VesperHeroScene = lazy(() => import('./VesperHeroScene.tsx'))
 
 const API = '/api'
 type Conversation = { id: number; user_id: number; title: string; model: string; created_at: string; updated_at: string }
@@ -51,7 +50,6 @@ const MAX_DOCUMENT_COUNT = 4
 const MAX_DOCUMENT_SIZE_BYTES = 20 * 1024 * 1024
 const MAX_TOTAL_DOCUMENT_SIZE_BYTES = 40 * 1024 * 1024
 const SUPPORTED_DOCUMENT_EXTENSIONS = new Set(['.docx', '.xlsx', '.pptx', '.pdf', '.geojson', '.gpkg', '.zip', '.csv', '.tif', '.tiff'])
-const authStory = 'Ideas often begin as fragments: a question, a stubborn problem, a note worth keeping. Vesper gives them room to become something clearer.'
 const CODE_LANGUAGE_ALIASES: Record<string, string> = { bash: 'bash', css: 'css', html: 'xml', js: 'javascript', json: 'json', py: 'python', python: 'python', sh: 'bash', sql: 'sql', ts: 'typescript', typescript: 'typescript', xml: 'xml' }
 
 hljs.registerLanguage('bash', bash)
@@ -740,69 +738,21 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, user: User) => void })
   const [busy, setBusy] = useState(false)
   const [loginOpen, setLoginOpen] = useState(false)
   const [lampOn, setLampOn] = useState(false)
-  const heroRef = useRef<HTMLElement>(null)
+  const landingFrameRef = useRef<HTMLIFrameElement>(null)
   const loginDialogRef = useRef<HTMLDialogElement>(null)
-  const [prefersReducedMotion] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches)
-  const [typedStory, setTypedStory] = useState(() => prefersReducedMotion ? authStory : '')
 
   useEffect(() => {
-    if (prefersReducedMotion) return
-
-    let index = 0
-    const timer = window.setInterval(() => {
-      index += 1
-      setTypedStory(authStory.slice(0, index))
-      if (index >= authStory.length) window.clearInterval(timer)
-    }, 28)
-
-    return () => window.clearInterval(timer)
-  }, [prefersReducedMotion])
-
-  useEffect(() => {
-    const hero = heroRef.current
-    if (!hero || prefersReducedMotion) return
-
-    let frame = 0
-    const updateHeroProgress = () => {
-      window.cancelAnimationFrame(frame)
-      frame = window.requestAnimationFrame(() => {
-        const distance = Math.max(0, -hero.getBoundingClientRect().top)
-        const progress = Math.min(1, distance / (hero.offsetHeight * 0.72))
-        hero.style.setProperty('--hero-exit-progress', progress.toFixed(3))
-        hero.style.setProperty('--hero-exit-offset', `${-24 * progress}px`)
-        hero.style.setProperty('--hero-exit-scale', `${1 - progress * 0.025}`)
-        hero.style.setProperty('--hero-border-hue', `${48 * progress}deg`)
-      })
+    const handleLandingMessage = (event: MessageEvent) => {
+      if (event.source !== landingFrameRef.current?.contentWindow || event.data !== 'vesper:open-login') return
+      setMode('login')
+      setError('')
+      setLampOn(false)
+      setLoginOpen(true)
     }
 
-    window.addEventListener('scroll', updateHeroProgress, { passive: true })
-    window.addEventListener('resize', updateHeroProgress)
-    updateHeroProgress()
-    return () => {
-      window.cancelAnimationFrame(frame)
-      window.removeEventListener('scroll', updateHeroProgress)
-      window.removeEventListener('resize', updateHeroProgress)
-    }
-  }, [prefersReducedMotion])
-
-  useEffect(() => {
-    const sections = Array.from(document.querySelectorAll<HTMLElement>('.landing-reveal'))
-    if (prefersReducedMotion || !('IntersectionObserver' in window)) {
-      sections.forEach(section => section.classList.add('is-visible'))
-      return
-    }
-
-    const observer = new IntersectionObserver(entries => {
-      entries.forEach(entry => {
-        if (entry.isIntersecting) {
-          entry.target.classList.add('is-visible')
-          observer.unobserve(entry.target)
-        }
-      })
-    }, { threshold: 0.14, rootMargin: '0px 0px -5% 0px' })
-    sections.forEach(section => observer.observe(section))
-    return () => observer.disconnect()
-  }, [prefersReducedMotion])
+    window.addEventListener('message', handleLandingMessage)
+    return () => window.removeEventListener('message', handleLandingMessage)
+  }, [])
 
   useEffect(() => {
     const dialog = loginDialogRef.current
@@ -810,13 +760,6 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, user: User) => void })
     if (loginOpen && !dialog.open) dialog.showModal()
     else if (!loginOpen && dialog.open) dialog.close()
   }, [loginOpen])
-
-  function openLogin(nextMode: 'login' | 'register' = 'login') {
-    setMode(nextMode)
-    setError('')
-    setLampOn(false)
-    setLoginOpen(true)
-  }
 
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -843,124 +786,14 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, user: User) => void })
   }
 
   return (
-    <main className="landing-page">
-      <header className="landing-nav">
-        <a className="landing-wordmark" href="#home" aria-label="Vesper by 101 home">
-          <VesperLogo className="landing-logo" /><span>Vesper<small>by 101</small></span>
-        </a>
-        <nav className="landing-nav-links" aria-label="Homepage">
-          <a href="#capabilities">What Vesper does</a>
-          <a href="#how-it-works">How it works</a>
-          <a href="#models">AI models</a>
-        </nav>
-        <button className="landing-signin" type="button" onClick={() => openLogin()}>Sign in <ArrowRight size={15} /></button>
-      </header>
-
-      <section className="auth-shell landing-hero" id="home" ref={heroRef}>
-        <div className="landing-hero-content">
-          <div className="landing-spectrum-frame">
-            <section className="auth-brand landing-spectrum-content" aria-labelledby="landing-hero-title">
-              <p className="landing-eyebrow"><Sparkles size={14} /> A thoughtful AI workspace by 101</p>
-              <h1 id="landing-hero-title">Think clearly.<br />Make something real.</h1>
-              <p className="auth-story" aria-label={authStory}>
-                <span aria-hidden="true">{typedStory}</span>
-                <span className="typing-caret" aria-hidden="true" />
-              </p>
-              <p className="auth-tagline">Bring conversation, research, documents, and code together in one considered workspace.</p>
-              <p className="developer-credit"><strong>Built by Stee1011</strong><span>Independent work by 101</span></p>
-              <div className="landing-hero-actions">
-                <a className="landing-hero-primary" href="#capabilities">Explore Vesper <ChevronDown size={16} /></a>
-                <button className="landing-hero-secondary" type="button" onClick={() => openLogin('register')}>Create account <ArrowRight size={15} /></button>
-              </div>
-            </section>
-          </div>
-
-          <div className="landing-hero-artwork" aria-hidden="true">
-            <div className="landing-scene-viewport">
-              <VesperLogo className="hero-scene-fallback" />
-              <Suspense fallback={null}><VesperHeroScene /></Suspense>
-            </div>
-            <div className="landing-artifact-chip landing-artifact-chip-python"><Code2 size={15} /><span>Python workspace</span></div>
-            <div className="landing-artifact-chip landing-artifact-chip-research"><Globe2 size={15} /><span>Research</span></div>
-            <div className="landing-artifact-chip landing-artifact-chip-create"><FileText size={15} /><span>Make something</span></div>
-          </div>
-        </div>
-        <a className="landing-scroll-cue" href="#capabilities"><span>Scroll to explore</span><ChevronDown size={16} /></a>
-      </section>
-
-      <section className="landing-section landing-intro landing-reveal" id="capabilities">
-        <div className="landing-section-heading">
-          <p className="landing-eyebrow">More than a conversation</p>
-          <h2>One place to move an idea forward.</h2>
-          <p>Vesper brings a capable assistant and practical tools into the same workspace—so you can explore a question, work through it, and keep what you make.</p>
-        </div>
-        <div className="landing-capability-grid">
-          <article className="landing-capability-card">
-            <span className="landing-icon"><Sparkles size={19} /></span>
-            <h3>Think with AI</h3>
-            <p>Explore questions, refine ideas, and work through complex topics with the model that fits your task.</p>
-          </article>
-          <article className="landing-capability-card">
-            <span className="landing-icon"><FileText size={19} /></span>
-            <h3>Create useful work</h3>
-            <p>Draft and transform documents, then review the generated files and keep them close to the conversation.</p>
-          </article>
-          <article className="landing-capability-card">
-            <span className="landing-icon"><Code2 size={19} /></span>
-            <h3>Analyze and build</h3>
-            <p>Use a persistent Python workspace for calculations, data exploration, charts, and reproducible notebooks.</p>
-          </article>
-          <article className="landing-capability-card">
-            <span className="landing-icon"><Globe2 size={19} /></span>
-            <h3>Research with context</h3>
-            <p>Use browser-assisted research on public websites and bring useful findings back into your work.</p>
-          </article>
-        </div>
-        <p className="landing-capability-note"><ShieldCheck size={15} /> Python runs in an isolated offline workspace. Browser research is a separate tool.</p>
-      </section>
-
-      <section className="landing-process landing-reveal" id="how-it-works">
-        <div className="landing-process-copy">
-          <p className="landing-eyebrow">A workspace that follows your thinking</p>
-          <h2>From first question to finished result.</h2>
-          <p>Start in natural language. Vesper can use the tools available in your workspace, show the work it produces, and help you refine the result.</p>
-          <button type="button" className="landing-text-link" onClick={() => openLogin('register')}>Start with Vesper <ArrowRight size={16} /></button>
-        </div>
-        <ol className="landing-steps">
-          <li><span>01</span><div><h3>Ask</h3><p>Bring a question, a file, or a rough idea.</p></div></li>
-          <li><span>02</span><div><h3>Explore</h3><p>Choose an available model and use the right workspace tools.</p></div></li>
-          <li><span>03</span><div><h3>Make</h3><p>Review the response, code, chart, or document and carry it forward.</p></div></li>
-        </ol>
-      </section>
-
-      <section className="landing-section landing-models landing-reveal" id="models">
-        <div className="landing-section-heading">
-          <p className="landing-eyebrow">A wider model landscape</p>
-          <h2>Different teams. Different strengths.</h2>
-          <p>Vesper is the workspace; the underlying models are created by independent AI teams. The models available to you depend on this Vesper installation and its configuration.</p>
-        </div>
-        <div className="landing-provider-grid">
-          <article><span className="provider-mark">TM</span><div><h3>Thinking Machines Lab</h3><p>Inkling 2 Mini</p></div></article>
-          <article><span className="provider-mark">N</span><div><h3>NVIDIA</h3><p>Nemotron 3.5 Super VL</p></div></article>
-          <article><span className="provider-mark">M</span><div><h3>MiniMax</h3><p>MiniMax M3.1 Flash</p></div></article>
-          <article><span className="provider-mark">S</span><div><h3>StepFun</h3><p>Step 5 Preview</p></div></article>
-        </div>
-        <p className="landing-model-note">Model names and availability can change with server configuration. Vesper does not own or represent these model providers.</p>
-      </section>
-
-      <section className="landing-final-cta landing-reveal">
-        <span className="landing-icon"><Sparkles size={20} /></span>
-        <p className="landing-eyebrow">A little more room to think</p>
-        <h2>Make your next idea easier to begin.</h2>
-        <p>Sign in to your Vesper workspace and pick up where curiosity takes you.</p>
-        <button type="button" className="landing-signin landing-signin-light" onClick={() => openLogin()}>Enter Vesper <ArrowRight size={15} /></button>
-      </section>
-
-      <footer className="landing-footer">
-        <a className="landing-wordmark" href="#home"><VesperLogo className="landing-logo" /><span>Vesper<small>by 101</small></span></a>
-        <span>A considered workspace for ideas, code, and research.</span>
-        <a href="#home">Back to top ↑</a>
-      </footer>
+    <main className="mini-landing-page">
+      <iframe
+        ref={landingFrameRef}
+        className="mini-landing-frame"
+        src="/vesper-mini/index.html"
+        title="Vesper introduction"
+        sandbox="allow-scripts"
+      />
 
       <dialog
         ref={loginDialogRef}

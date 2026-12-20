@@ -3,7 +3,13 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from ..core.model_registry import encrypt_api_key, get_registered_model, is_developer
+from ..core.model_registry import (
+    encrypt_api_key,
+    get_registered_model,
+    is_developer,
+    is_google_model,
+    is_groq_model,
+)
 from ..core.dependencies import get_current_user
 from ..models.database import Conversation, SharedSkill, SystemModel, User, UserSettings, get_db
 from ..schemas.schemas import (
@@ -58,11 +64,18 @@ def create_registered_model(
     user: User = Depends(get_current_user),
 ):
     _require_developer(user)
-    if payload.model_id in {
-        settings.nvidia_model,
-        settings.minimax_model,
-        settings.premium_model,
-    } or get_registered_model(db, payload.model_id):
+    if (
+        payload.model_id
+        in {
+            settings.nvidia_model,
+            settings.nemotron_model,
+            settings.minimax_model,
+            settings.premium_model,
+        }
+        or is_google_model(payload.model_id)
+        or is_groq_model(payload.model_id)
+        or get_registered_model(db, payload.model_id)
+    ):
         raise HTTPException(status_code=409, detail="That model ID is already registered")
     try:
         encrypted_key = encrypt_api_key(payload.api_key.get_secret_value())
