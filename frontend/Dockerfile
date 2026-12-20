@@ -6,6 +6,8 @@ COPY package.json package-lock.json ./
 RUN npm ci
 
 COPY . .
+ARG VITE_DRIZBY_URL=""
+ENV VITE_DRIZBY_URL=$VITE_DRIZBY_URL
 RUN npm run build
 
 FROM nginx:alpine

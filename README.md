@@ -65,6 +65,10 @@ flowchart TB
     subgraph GISNetwork["gis-internal network"]
       GISWorker["QGIS worker<br/>geospatial inspection and map rendering"]
     end
+
+    subgraph DrizbyNetwork["drizby Compose network"]
+      Drizby["Standalone Drizby BI<br/>OAuth-protected MCP endpoint"]
+    end
   end
 
   subgraph Host["Host Docker Engine"]
@@ -104,6 +108,7 @@ flowchart TB
   GISWorker -->|"metadata or rendered map"| GISRuntime
   DocumentRuntime --> Docs
   GISRuntime --> Docs
+  API <-->|"per-user OAuth token and read-only MCP"| Drizby
 
   KernelManager -->|"Docker API via mounted socket"| Socket
   ImageBuilder -.->|"produces kernel image"| Socket
@@ -134,6 +139,7 @@ flowchart TD
   Browser["Browser action"]
   Documents["Document generation or conversion"]
   GIS["Geospatial inspection or rendering"]
+  Drizby["Read-only Drizby MCP analytics"]
   Skill["Load a developer-managed shared skill"]
   Kernel["Reuse or create this conversation's<br/>isolated kernel container"]
   Jupyter["Execute in Python ipykernel<br/>or R IRkernel via Jupyter protocol"]
@@ -159,6 +165,7 @@ flowchart TD
   BrowserResult -->|"downloaded file, if requested"| Kernel
   Dispatch -->|"generate_document or convert_document"| Documents --> DocWorker --> StoreAsset --> ToolResult
   Dispatch -->|"qgis_geospatial"| GIS --> GISWorker --> StoreAsset
+  Dispatch -->|"namespaced MCP tools"| Drizby --> ToolResult
   StoreAsset --> ToolResult
   Dispatch -->|"read_skill"| Skill --> ReadSkill --> ToolResult
   ToolResult -->|"model inspects results and may call another tool"| Model
@@ -173,6 +180,7 @@ flowchart TD
 - **Python and R:** each conversation gets one container with two persistent, separate kernels and a shared working directory. Kernel containers have a read-only root filesystem, no Linux capabilities, resource limits, and no internet by default. The backend reaches Jupyter only over that conversation's private Docker bridge. The conversation owner can enable kernel/terminal egress from the Terminal tab.
 - **Browser:** the worker is separate from the user's desktop browser. It can reach public websites; private/local destinations are blocked unless the exact localhost origin was approved in Settings. Saved credentials are user-scoped, encrypted, and only made available for an explicitly authorized login.
 - **Document and GIS workers:** these workers are reachable from the backend on separate internal Docker networks and do not publish host ports. Their outputs are saved as conversation assets; their temporary processing stays inside each worker.
+- **Drizby BI:** the standalone Drizby app uses its own database and login. Vesper reaches it over the dedicated Compose network and uses per-user OAuth with the `mcp:read` scope; access and refresh tokens are encrypted at rest and never sent to the model. The assistant only receives Drizby's read-only tool schemas and the results of its requested analytics calls.
 - **Files and records:** SQLite is persisted under `backend/data/vesper.db`; document bytes are stored under `backend/data/documents`. Python uploads and explicitly requested browser downloads share a per-conversation Docker volume mounted read-only at `/uploads`. The kernel's `/workspace` and `/tmp` are bounded temporary filesystems, not the host project directory.
 - **Lifecycle:** the backend periodically cleans up idle browser and kernel sessions. Deleting a conversation also removes its associated stored assets and kernel resources.
 
@@ -185,7 +193,7 @@ flowchart TD
 
 ## Run the full application with Docker Compose
 
-Docker Compose is the recommended way to run Vesper. It builds the FastAPI backend, production React/Nginx frontend, isolated Python/R kernel image, Playwright browser worker, LibreOffice document worker, and headless QGIS map worker.
+Docker Compose is the recommended way to run Vesper. It builds the FastAPI backend, production React/Nginx frontend, isolated Python/R kernel image, Playwright browser worker, LibreOffice document worker, and headless QGIS map worker. It also starts the separate Drizby BI application.
 
 ### Install Docker for your platform
 
@@ -195,13 +203,15 @@ Docker Compose is the recommended way to run Vesper. It builds the FastAPI backe
 
 ### Configure and start
 
-Create `backend/.env` from the example without overwriting an existing file, then set `NVIDIA_API_KEY` or `NEMOTRON_API_KEY`, a strong `JWT_SECRET`, `DEVELOPER_EMAIL`, and a unique random `BROWSER_WORKER_TOKEN` (for example, generate one with `python -c "import secrets; print(secrets.token_urlsafe(48))"`). Set persistent `MODEL_KEY_ENCRYPTION_KEY` and `BROWSER_CREDENTIAL_ENCRYPTION_KEY` values before saving provider keys or browser credentials; changing either key later makes values encrypted with it unreadable. A Fernet key can be generated with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. Keep `.env` private.
+Create `backend/.env` from the example without overwriting an existing file, then set `NVIDIA_API_KEY` or `NEMOTRON_API_KEY`, a strong `JWT_SECRET`, `DEVELOPER_EMAIL`, and a unique random `BROWSER_WORKER_TOKEN` (for example, generate one with `python -c "import secrets; print(secrets.token_urlsafe(48))"`). Also create the root `.env` from `.env.example` and set different random values for `DRIZBY_OAUTH_JWT_SECRET` and `DRIZBY_ENCRYPTION_SECRET` (each can be generated with `python -c "import secrets; print(secrets.token_hex(32))"`). These Drizby secrets must remain stable across restarts; changing them can invalidate sessions or make saved connection credentials unreadable. Set persistent `MODEL_KEY_ENCRYPTION_KEY` and `BROWSER_CREDENTIAL_ENCRYPTION_KEY` values before saving provider keys or browser credentials; changing either key later makes values encrypted with it unreadable. A Fernet key can be generated with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. Keep both `.env` files private.
 
 Linux or WSL 2 (Bash, from the repository root):
 
 ```bash
 test -e backend/.env || cp backend/.env.example backend/.env
+test -e .env || cp .env.example .env
 ${EDITOR:-nano} backend/.env
+${EDITOR:-nano} .env
 docker compose up --build -d
 curl -fsS http://localhost:5173/api/health
 ```
@@ -210,12 +220,18 @@ Windows (PowerShell, from the repository root):
 
 ```powershell
 if (-not (Test-Path backend\.env)) { Copy-Item backend\.env.example backend\.env }
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 notepad backend\.env
+notepad .env
 docker compose up --build -d
 (Invoke-WebRequest http://localhost:5173/api/health -UseBasicParsing).StatusCode
 ```
 
-Open `http://localhost:5173`. Nginx serves the built React app and proxies API requests, streaming responses, and WebSockets to FastAPI. The SQLite database is persisted at `backend/data/vesper.db`; Python uploads remain in per-conversation Docker volumes.
+Open `http://localhost:5173`. Nginx serves the built React app and proxies API requests, streaming responses, and WebSockets to FastAPI. The SQLite database is persisted at `backend/data/vesper.db`; Python uploads remain in per-conversation Docker volumes. Drizby BI is available at `http://localhost:3461`; its first-run setup creates a separate Drizby administrator account.
+
+The **Drizby** composer button opens Vesper's lightweight, conversation-scoped analytics dashboard. The adjacent **Drizby BI** button opens the full [upstream Drizby BI app](https://github.com/cliftonc/drizby) in a new tab. Drizby BI has its own login, settings, database connections, and persistent `drizby-data` volume; it does not automatically access Vesper's internal database or share Vesper credentials. Add data sources and configure any optional AI provider inside Drizby. The app is published only on the host loopback interface by default.
+
+To let Vesper's assistant use Drizby, complete Drizby's first-run admin setup, add at least one data connection, and enable MCP in **Drizby → Settings → Server Features**. Then sign in to Vesper and choose **Settings → Drizby BI connection → Connect Drizby**. The browser redirects to Drizby for login and consent; Vesper uses OAuth authorization-code flow with PKCE and requests only `mcp:read`. The connection is scoped to the current Vesper user. The assistant discovers Drizby's available tools when a connected user sends a message and can inspect results or retry through additional tool calls. The backend never receives the Drizby password. For non-default Vesper hosts or ports, set `DRIZBY_OAUTH_REDIRECT_URI` to the exact public callback URL (`/api/drizby/oauth/callback`) and `DRIZBY_VESPER_URL` to the Vesper origin. For a remote HTTPS deployment, also set `DRIZBY_APP_URL` and `VITE_DRIZBY_URL` to the public Drizby address before building; do not expose the unauthenticated first-run setup to the public internet.
 
 With Docker Engine installed directly in WSL, the WSL distribution must remain running for its Docker daemon and containers to stay available. Closing the distro or running `wsl --shutdown` stops the local app; Docker Desktop with WSL integration is recommended if you want the engine to be managed independently of an interactive WSL session.
 
@@ -228,6 +244,8 @@ The model can also preview one explicitly requested HTML or image file from the 
 Saved website credentials are encrypted at rest with `BROWSER_CREDENTIAL_ENCRYPTION_KEY` (or a strong persistent `JWT_SECRET` when the dedicated key is unset). They are user-scoped, tied to one exact origin, and never included in model prompts or browser results. Add them in **Settings → Browser access**. Public credential origins must use HTTPS; local credentials may use an approved localhost origin over HTTP. For each login, explicitly request the login and enable **Saved login** for that message. The model can select a username/password field, but never receives the credential values. After filling credentials, page text is redacted and screenshots, PDFs, and workspace previews are disabled for that browser session. Do not use saved logins for payments, purchases, or other sensitive actions.
 
 To use it, sign in and click the **Browser** button beside the Python control in the composer before sending a website request. This explicitly routes the request through the isolated browser; public website requests can also be made directly in text. To access a local app, add its exact origin (for example, `http://localhost:5000`) under **Settings → Browser access**, save Settings, then request the page. To preview a kernel output, ask Vesper to open its exact `/workspace/...` HTML or image path in the browser; this transfers only that file. To use a stored login, save it for that origin and enable **Saved login** on a message that explicitly asks Vesper to sign in. To analyze a dataset, ask Vesper to download it; the file appears in the chat and is available at its returned `/uploads/...` path in Python and the terminal. Browser steps and screenshots appear in the chat, and PDF actions provide a download.
+
+To create conversation-scoped analytics, click **Drizby** in the message composer, describe the analysis, and ask Vesper to create it. Drizby uses the existing isolated Python workspace, renders generated charts and report outputs, and saves the work with that conversation. Use **Upload CSV or Excel** in Drizby to add a dataset before analysis.
 
 Choose **Light** or **Dark** under **Settings → Appearance**; the preference is saved with the signed-in user's settings.
 

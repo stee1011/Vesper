@@ -67,6 +67,10 @@ class Settings(BaseSettings):
     document_storage_dir: str = "./data/documents"
     gis_worker_url: str = "http://gis-worker:8767"
     gis_worker_token: str = "local-development-gis-worker"
+    drizby_mcp_internal_url: str = "http://127.0.0.1:3461"
+    drizby_mcp_public_url: str = "http://localhost:3461"
+    drizby_oauth_redirect_uri: str = "http://localhost:5173/api/drizby/oauth/callback"
+    drizby_vesper_url: str = "http://localhost:5173"
     share_conversations_across_users: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")

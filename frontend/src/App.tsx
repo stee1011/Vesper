@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
-import { Check, ChevronDown, ChevronLeft, Code2, Copy, Crown, Download, Edit3, ExternalLink, FileText, Globe2, Image as ImageIcon, LockKeyhole, LogOut, Menu, MessageSquare, Mic, MoreHorizontal, Paperclip, Plus, RotateCcw, Search, Send, Settings, ShieldCheck, Sparkles, Square, ThumbsDown, ThumbsUp, Trash2, Upload, UserRound, Video, X } from 'lucide-react'
+import { BarChart3, Check, ChevronDown, ChevronLeft, Code2, Copy, Crown, Database, Download, Edit3, ExternalLink, FileText, Globe2, Image as ImageIcon, LockKeyhole, LogOut, Menu, MessageSquare, Mic, MoreHorizontal, Paperclip, Plus, RotateCcw, Search, Send, Settings, ShieldCheck, Sparkles, Square, ThumbsDown, ThumbsUp, Trash2, Upload, UserRound, Video, X } from 'lucide-react'
 import hljs from 'highlight.js/lib/core'
 import bash from 'highlight.js/lib/languages/bash'
 import css from 'highlight.js/lib/languages/css'
@@ -23,6 +23,7 @@ import BrowserAccessSettings from './BrowserAccessSettings.tsx'
 const DiagramView = lazy(() => import('./FlowchartView.tsx'))
 
 const API = '/api'
+const DRIZBY_BI_URL = import.meta.env.VITE_DRIZBY_URL || `http://${window.location.hostname}:3461`
 type Conversation = { id: number; user_id: number; title: string; model: string; created_at: string; updated_at: string }
 type ImageAttachment = { id?: number; name: string; media_type: string; data_url: string }
 type PendingImage = { id: string; file: File; previewUrl: string }
@@ -39,6 +40,7 @@ type ChatTimelineEntry =
   | { type: 'browser'; action: BrowserAction; index: number }
   | { type: 'document'; asset: DocumentArtifact; index: number }
 type User = { id: number; username: string; email: string; is_developer: boolean }
+type DrizbyStatus = { connected: boolean; connected_at: string | null }
 type ModelOption = { id: string; name: string; tier: 'standard' | 'premium'; description: string; supports_images: boolean }
 type ModelCatalog = { premium_enabled: boolean; premium_configured: boolean; models: ModelOption[] }
 const PREMIUM_MODEL_ID = 'stepfun-ai/step-5-preview'
@@ -304,6 +306,128 @@ function PythonExecutionCell({ execution }: { execution: PythonExecution }) {
       {execution.outputs.map((output, index) => <PythonOutputView key={`${execution.id}-${index}`} output={output} />)}
       {execution.error && !execution.outputs.some(output => output.output_type === 'error') && <pre className="python-traceback">{execution.error}</pre>}
     </details>
+  )
+}
+
+function DrizbyDashboard({
+  executions,
+  conversationTitle,
+  summary,
+  error,
+  canGenerate,
+  generating,
+  onClose,
+  onCreateAnalysis,
+  onUploadData,
+}: {
+  executions: PythonExecution[]
+  conversationTitle: string
+  summary: string
+  error: string
+  canGenerate: boolean
+  generating: boolean
+  onClose: () => void
+  onCreateAnalysis: (prompt: string) => void
+  onUploadData: () => void
+}) {
+  const [prompt, setPrompt] = useState('')
+  const orderedExecutions = [...executions].reverse()
+  const chartCount = executions.reduce((count, execution) => count + execution.outputs.filter(output =>
+    typeof output.data?.['image/png'] === 'string'
+    || (output.data?.['application/vnd.plotly.v1+json'] !== null && typeof output.data?.['application/vnd.plotly.v1+json'] === 'object')
+  ).length, 0)
+  const reportCount = executions.filter(execution => execution.outputs.some(output =>
+    typeof output.data?.['text/html'] === 'string'
+    || typeof output.data?.['text/markdown'] === 'string'
+  )).length
+  const submitAnalysis = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const request = prompt.trim()
+    if (!request || !canGenerate || generating) return
+    onCreateAnalysis(request)
+    setPrompt('')
+  }
+
+  return (
+    <div className="drizby-backdrop" role="presentation" onMouseDown={event => {
+      if (event.target === event.currentTarget) onClose()
+    }}>
+      <section className="drizby-dashboard" role="dialog" aria-modal="true" aria-labelledby="drizby-title">
+        <header className="drizby-header">
+          <div className="drizby-brand">
+            <span className="drizby-brand-icon"><BarChart3 size={20} /></span>
+            <div><h2 id="drizby-title">Drizby</h2><p>AI analytics · {conversationTitle}</p></div>
+          </div>
+          <div className="drizby-header-actions">
+            {canGenerate && <button type="button" className="drizby-upload-button" onClick={onUploadData}><Upload size={15} />Upload CSV or Excel</button>}
+            <button type="button" className="drizby-close-button" aria-label="Close Drizby" onClick={onClose}><X size={18} /></button>
+          </div>
+        </header>
+
+        <div className="drizby-metrics" aria-label="Dashboard summary">
+          <article><span>AI runs</span><strong>{executions.length}</strong></article>
+          <article><span>Charts</span><strong>{chartCount}</strong></article>
+          <article><span>Reports</span><strong>{reportCount}</strong></article>
+        </div>
+
+        <form className="drizby-prompt-form" onSubmit={submitAnalysis}>
+          <label htmlFor="drizby-prompt">Create an analysis</label>
+          <p>Ask Vesper to explore this conversation’s data and build a visual report.</p>
+          <div>
+            <textarea
+              id="drizby-prompt"
+              value={prompt}
+              onChange={event => setPrompt(event.target.value)}
+              placeholder="For example: show monthly revenue trends and compare regions"
+              rows={2}
+              disabled={!canGenerate || generating}
+            />
+            <button type="submit" disabled={!prompt.trim() || !canGenerate || generating}>
+              {generating ? <><span className="drizby-spinner" />Analyzing…</> : <><BarChart3 size={16} />Create analysis</>}
+            </button>
+          </div>
+          {!canGenerate && <small className="drizby-permission-note">Only the conversation owner can create analytics here.</small>}
+          {generating && <small className="drizby-status" role="status" aria-live="polite">Vesper is working. New Python charts and report outputs will appear below.</small>}
+        </form>
+
+        <div className="drizby-work" aria-label="Saved analytical work">
+          <div className="drizby-work-heading"><div><h3>Analytical work</h3><span>Saved to this conversation</span></div><span>{executions.length} {executions.length === 1 ? 'run' : 'runs'}</span></div>
+          {error && <p className="drizby-error" role="alert">{error}</p>}
+          {summary.trim() && <section className="drizby-summary">
+            <h3>Vesper’s findings</h3>
+            <div><ReactMarkdown remarkPlugins={[remarkGfm]}>{summary}</ReactMarkdown></div>
+          </section>}
+          {orderedExecutions.length
+            ? <div className="drizby-work-list">
+              {orderedExecutions.map((execution, index) => (
+                <article className={`drizby-analysis-card ${execution.status}`} key={execution.id}>
+                  <header>
+                    <div><BarChart3 size={16} /><strong>Analysis {executions.length - index}</strong><time>{new Date(execution.created_at).toLocaleString()}</time></div>
+                    <span className={`drizby-run-status ${execution.status}`}>{execution.status === 'complete' ? 'Complete' : execution.status === 'running' ? 'Running' : 'Needs attention'}</span>
+                  </header>
+                  {execution.status === 'running' && <p className="drizby-running-note" role="status">Building your analysis…</p>}
+                  {execution.outputs.length
+                    ? <div className="drizby-analysis-outputs">{execution.outputs.map((output, outputIndex) =>
+                      <PythonOutputView key={`${execution.id}-${outputIndex}`} output={output} />
+                    )}</div>
+                    : execution.status !== 'running' && <p className="drizby-empty-output">{execution.error || 'This run did not return a displayable result.'}</p>}
+                  {execution.error && execution.outputs.some(output => output.output_type !== 'error') && <p className="drizby-analysis-error">{execution.error}</p>}
+                  <details className="drizby-code-details">
+                    <summary>View generated {execution.language === 'r' ? 'R' : 'Python'} code</summary>
+                    <CodeBlock language={execution.language || 'python'} code={execution.code} />
+                  </details>
+                </article>
+              ))}
+            </div>
+            : <div className="drizby-empty-state">
+              <span><BarChart3 size={24} /></span>
+              <h3>Your analysis workspace is ready</h3>
+              <p>Ask Vesper to analyze uploaded CSV or Excel data and create charts and written findings. Each result is saved with this conversation.</p>
+              {canGenerate && <button type="button" onClick={onUploadData}><Upload size={15} />Upload a dataset</button>}
+            </div>}
+        </div>
+      </section>
+    </div>
   )
 }
 
@@ -981,6 +1105,10 @@ function MessageView({ message, canManage, onCopy, onEdit, onDelete }: { message
 function App() {
   const [token, setToken] = useState(() => sessionStorage.getItem('vesper-token') || '')
   const [user, setUser] = useState<User | null>(() => { const saved = sessionStorage.getItem('vesper-user'); return saved ? JSON.parse(saved) : null })
+  const drizbyCallbackResult = useMemo(
+    () => new URLSearchParams(window.location.search).get('drizby'),
+    [],
+  )
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [activeId, setActiveId] = useState<number | null>(null)
   const [messages, setMessages] = useState<Message[]>([])
@@ -993,6 +1121,8 @@ function App() {
   const [browserMode, setBrowserMode] = useState(false)
   const [useSavedCredentials, setUseSavedCredentials] = useState(false)
   const [pythonPanelOpen, setPythonPanelOpen] = useState(false)
+  const [drizbyOpen, setDrizbyOpen] = useState(false)
+  const [drizbyError, setDrizbyError] = useState('')
   const [pythonPanelView, setPythonPanelView] = useState<'python' | 'terminal'>('python')
   const [pythonExecutions, setPythonExecutions] = useState<PythonExecution[]>([])
   const [terminalEntries, setTerminalEntries] = useState<TerminalEntry[]>([])
@@ -1013,8 +1143,24 @@ function App() {
   const [documentFileBusy, setDocumentFileBusy] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [search, setSearch] = useState('')
-  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(() => Boolean(drizbyCallbackResult))
   const [settingsError, setSettingsError] = useState('')
+  const [drizbyStatus, setDrizbyStatus] = useState<DrizbyStatus | null>(null)
+  const [drizbyBusy, setDrizbyBusy] = useState(false)
+  const [drizbyConnectionError, setDrizbyConnectionError] = useState(() => (
+    drizbyCallbackResult === 'denied'
+      ? 'Drizby authorization was cancelled.'
+      : drizbyCallbackResult === 'expired'
+        ? 'The Drizby authorization link expired. Please connect again.'
+        : drizbyCallbackResult && drizbyCallbackResult !== 'connected'
+          ? 'Could not complete the Drizby connection. Check its MCP settings and try again.'
+          : ''
+  ))
+  const [drizbyNotice, setDrizbyNotice] = useState(() => (
+    drizbyCallbackResult === 'connected'
+      ? 'Drizby BI is connected and ready for read-only analytics.'
+      : ''
+  ))
   const [developerOpen, setDeveloperOpen] = useState(false)
   const [settings, setSettings] = useState({ preferred_model: 'thinkingmachines/inkling-2-mini', temperature: 1, top_p: 1, max_tokens: 16384, reasoning_effort: 'medium', theme: 'light', local_browser_origins: [] as string[] })
   const [modelCatalog, setModelCatalog] = useState<ModelCatalog>({ premium_enabled: false, premium_configured: false, models: [] })
@@ -1065,6 +1211,25 @@ function App() {
       }
     })
   }, [token])
+  useEffect(() => {
+    if (!token || !drizbyCallbackResult) return
+    window.history.replaceState({}, '', `${window.location.pathname}${window.location.hash}`)
+  }, [token, drizbyCallbackResult])
+  useEffect(() => {
+    if (!token || !settingsOpen) return
+    let cancelled = false
+    api('/drizby/status', token)
+      .then(async response => {
+        const result = await response.json()
+        if (!response.ok) throw new Error(result.detail || 'Could not check Drizby connection.')
+        return result as DrizbyStatus
+      })
+      .then(result => { if (!cancelled) setDrizbyStatus(result) })
+      .catch(error => {
+        if (!cancelled) setDrizbyConnectionError(error instanceof Error ? error.message : 'Could not check Drizby connection.')
+      })
+    return () => { cancelled = true }
+  }, [token, settingsOpen])
   useEffect(() => {
     if (!token || !activeId) return
     let cancelled = false
@@ -1262,6 +1427,22 @@ function App() {
     if (!shouldAutoScrollRef.current) return
     bottomRef.current?.scrollIntoView({ behavior: streaming ? 'auto' : 'smooth', block: 'end' })
   }, [messages, pythonExecutions, browserActions, documentAssets, streaming])
+  useEffect(() => {
+    if (!drizbyOpen) return
+    const previousOverflow = document.body.style.overflow
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    document.body.style.overflow = 'hidden'
+    document.querySelector<HTMLElement>('.drizby-close-button')?.focus()
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setDrizbyOpen(false)
+    }
+    window.addEventListener('keydown', closeOnEscape)
+    return () => {
+      document.body.style.overflow = previousOverflow
+      previousFocus?.focus()
+      window.removeEventListener('keydown', closeOnEscape)
+    }
+  }, [drizbyOpen])
 
   function handleAuth(newToken: string, newUser: User) {
     sessionStorage.setItem('vesper-token', newToken); sessionStorage.setItem('vesper-user', JSON.stringify(newUser))
@@ -1276,6 +1457,8 @@ function App() {
   }
   async function openConversation(id: number) {
     shouldAutoScrollRef.current = true
+    setDrizbyOpen(false)
+    setDrizbyError('')
     setModelMenuOpen(false)
     resetTerminalView()
     setPythonExecutions([])
@@ -1457,6 +1640,8 @@ function App() {
     if (!res.ok) return
     const conversation = await res.json()
     shouldAutoScrollRef.current = true
+    setDrizbyOpen(false)
+    setDrizbyError('')
     resetTerminalView()
     setPythonExecutions([])
     setBrowserActions([])
@@ -1480,6 +1665,8 @@ function App() {
     await api(`/conversations/${id}`, token, { method: 'DELETE' })
     setConversations(v => v.filter(c => c.id !== id))
     if (activeId === id) {
+      setDrizbyOpen(false)
+      setDrizbyError('')
       resetTerminalView()
       setActiveId(null)
       setMessages([])
@@ -1619,7 +1806,7 @@ function App() {
     }
   }
 
-  async function send(text = input) {
+  async function send(text = input, drizbyRequest = false) {
     const content = text.trim()
     const images = pendingImages
     const documents = pendingDocuments
@@ -1629,9 +1816,11 @@ function App() {
     const selectedModelId = conversations.find(conversation => conversation.id === activeId)?.model || settings.preferred_model
     const selectedModel = modelCatalog.models.find(model => model.id === selectedModelId)
     if (selectedModel?.tier === 'premium' && !modelCatalog.premium_enabled) {
-      openPremiumUnlock(selectedModel.id)
+      if (drizbyRequest) setDrizbyError('Unlock the selected premium model before creating analytics.')
+      else openPremiumUnlock(selectedModel.id)
       return
     }
+    if (drizbyRequest) setDrizbyError('')
     sendingRef.current = true
     setStreaming(true)
     setAttachmentError('')
@@ -1762,6 +1951,7 @@ function App() {
     } catch (err) {
       if (!(err instanceof DOMException && err.name === 'AbortError')) {
         failureMessage = err instanceof Error ? err.message : 'Unexpected error while sending the message.'
+        if (drizbyRequest) setDrizbyError(failureMessage)
         if (assistantId === null) setAttachmentError(failureMessage)
         else setMessages(v => v.map(m => m.id === assistantId ? { ...m, content: m.content || `I couldn’t complete that request. ${failureMessage}`, status: 'error' } : m))
       }
@@ -1808,6 +1998,44 @@ function App() {
     } catch (error) {
       setSettingsError(error instanceof Error ? error.message : 'Could not save settings.')
       return false
+    }
+  }
+  async function connectDrizby() {
+    setDrizbyBusy(true)
+    setDrizbyConnectionError('')
+    setDrizbyNotice('')
+    try {
+      const response = await api('/drizby/connect', token, { method: 'POST' })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.detail || 'Could not start Drizby authorization.')
+      const authorizationUrl = new URL(result.authorization_url)
+      if (authorizationUrl.origin !== new URL(DRIZBY_BI_URL).origin) {
+        throw new Error('Drizby returned an unexpected authorization URL.')
+      }
+      window.location.assign(authorizationUrl.toString())
+    } catch (error) {
+      setDrizbyConnectionError(error instanceof Error ? error.message : 'Could not start Drizby authorization.')
+      setDrizbyBusy(false)
+    }
+  }
+  async function disconnectDrizby() {
+    setDrizbyBusy(true)
+    setDrizbyConnectionError('')
+    setDrizbyNotice('')
+    try {
+      const response = await api('/drizby/connection', token, { method: 'DELETE' })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.detail || 'Could not disconnect Drizby.')
+      setDrizbyStatus({ connected: false, connected_at: null })
+      setDrizbyNotice(
+        result.revoked
+          ? 'Drizby has been disconnected from this Vesper account.'
+          : 'Disconnected from Vesper. Drizby could not revoke the token; it will remain active until it expires.',
+      )
+    } catch (error) {
+      setDrizbyConnectionError(error instanceof Error ? error.message : 'Could not disconnect Drizby.')
+    } finally {
+      setDrizbyBusy(false)
     }
   }
   async function applyModelSelection(model: string) {
@@ -1878,6 +2106,8 @@ function App() {
   }
   function logout() {
     resetTerminalView()
+    setDrizbyOpen(false)
+    setDrizbyError('')
     setUseSavedCredentials(false)
     setBrowserMode(false)
     pendingImages.forEach(image => URL.revokeObjectURL(image.previewUrl))
@@ -1900,6 +2130,15 @@ function App() {
 
   if (!token || !user) return <AuthScreen onAuth={handleAuth} />
   const timeline = buildChatTimeline(messages, pythonExecutions, browserActions, documentAssets)
+  let latestDrizbyRequestIndex = -1
+  messages.forEach((message, index) => {
+    if (message.role === 'user' && message.content.startsWith('Use Drizby to create an analytical dashboard for this conversation.')) {
+      latestDrizbyRequestIndex = index
+    }
+  })
+  const latestDrizbySummary = latestDrizbyRequestIndex < 0
+    ? ''
+    : messages.slice(latestDrizbyRequestIndex + 1).find(message => message.role === 'assistant')?.content || ''
   const groups = groupConversations(conversations)
   const active = conversations.find(c => c.id === activeId)
   const isConversationOwner = active?.user_id === user.id
@@ -2103,6 +2342,8 @@ function App() {
                 )}
               </div>
               <button type="button" className={`attach-button python-toggle ${pythonPanelOpen ? 'active' : ''}`} onClick={() => void togglePythonPanel()} title="Python and R session controls" aria-label="Python and R session controls" aria-expanded={pythonPanelOpen}><Code2 size={17} /></button>
+              <button type="button" className={`attach-button drizby-toggle ${drizbyOpen ? 'active' : ''}`} onClick={() => { setDrizbyError(''); setDrizbyOpen(true) }} title="Open Drizby analytics dashboard" aria-label="Open Drizby analytics dashboard" aria-expanded={drizbyOpen}><BarChart3 size={16} /><span>Drizby</span></button>
+              <a className="attach-button drizby-bi-toggle" href={DRIZBY_BI_URL} target="_blank" rel="noopener noreferrer" title="Open the full Drizby BI app" aria-label="Open the full Drizby BI app"><Database size={16} /><span>Drizby BI</span></a>
               <button type="button" className={`attach-button browser-toggle ${browserMode ? 'active' : ''}`} onClick={() => setBrowserMode(mode => !mode)} title="Use the browser for the next message" aria-label="Use browser for the next message" aria-pressed={browserMode} disabled={streaming}><Globe2 size={16} /><span className="browser-toggle-label">Browser</span></button>
               <label className={`saved-credential-toggle ${useSavedCredentials ? 'active' : ''}`} title="Allow saved credentials for an explicitly requested login in this message">
                 <input type="checkbox" checked={useSavedCredentials} onChange={event => setUseSavedCredentials(event.target.checked)} disabled={streaming} />
@@ -2117,6 +2358,22 @@ function App() {
           </div>
         </div>
       </main>
+      {drizbyOpen && <DrizbyDashboard
+        executions={pythonExecutions}
+        conversationTitle={active?.title || 'New conversation'}
+        summary={latestDrizbySummary}
+        error={drizbyError}
+        canGenerate={canManageActiveConversation}
+        generating={streaming}
+        onClose={() => setDrizbyOpen(false)}
+        onCreateAnalysis={prompt => void send(`Use Drizby to create an analytical dashboard for this conversation. The analysis request is: ${prompt}\n\nUse the persistent Python tool to inspect files available under /uploads and any data already loaded in the kernel. Produce a useful analysis with concise written findings and an interactive Plotly chart when the data supports one. Do not invent data or assume files exist. If no analyzable dataset is available, explain that and ask me to upload a CSV or Excel file using Drizby's upload control.`, true)}
+        onUploadData={() => {
+          setDrizbyOpen(false)
+          setPythonPanelView('python')
+          if (!activeId) void togglePythonPanel()
+          else setPythonPanelOpen(true)
+        }}
+      />}
       {settingsOpen && (
         <div className="modal-backdrop" onMouseDown={() => setSettingsOpen(false)}>
           <section className="settings-modal" onMouseDown={e => e.stopPropagation()}>
@@ -2135,6 +2392,30 @@ function App() {
               localOrigins={settings.local_browser_origins}
               onLocalOriginsChange={local_browser_origins => setSettings(current => ({ ...current, local_browser_origins }))}
             />
+            <section className="drizby-access-settings">
+              <h3>Drizby BI connection</h3>
+              <p>
+                Connect Vesper to your standalone Drizby instance so the assistant can use its
+                read-only analytics tools. First, finish Drizby setup, add a data connection, and
+                enable MCP in Settings → Server Features.
+              </p>
+              <div className="drizby-connection-row">
+                <span className={drizbyStatus?.connected ? 'drizby-connected' : ''}>
+                  {drizbyStatus === null ? 'Checking connection…' : drizbyStatus.connected ? 'Connected' : 'Not connected'}
+                </span>
+                {drizbyStatus?.connected ? (
+                  <button type="button" className="drizby-secondary-button" disabled={drizbyBusy} onClick={() => void disconnectDrizby()}>
+                    {drizbyBusy ? 'Disconnecting…' : 'Disconnect'}
+                  </button>
+                ) : (
+                  <button type="button" className="drizby-connect-button" disabled={drizbyBusy || drizbyStatus === null} onClick={() => void connectDrizby()}>
+                    {drizbyBusy ? 'Connecting…' : 'Connect Drizby'}
+                  </button>
+                )}
+              </div>
+              {drizbyConnectionError && <p className="drizby-connection-error" role="alert">{drizbyConnectionError}</p>}
+              {drizbyNotice && <p className="drizby-connection-notice" role="status">{drizbyNotice}</p>}
+            </section>
             {settingsError && <p className="settings-error" role="alert">{settingsError}</p>}
             <button className="primary-button" onClick={async () => { if (await saveSettings()) setSettingsOpen(false) }}>Save settings</button>
           </section>

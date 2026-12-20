@@ -21,6 +21,9 @@ class User(Base):
     browser_credentials: Mapped[list["BrowserCredential"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
+    drizby_connection: Mapped["DrizbyConnection | None"] = relationship(
+        back_populates="user", cascade="all, delete-orphan", uselist=False
+    )
 
 
 class Conversation(Base):
@@ -163,6 +166,39 @@ class BrowserCredential(Base):
     user: Mapped["User"] = relationship(back_populates="browser_credentials")
 
 
+class DrizbyConnection(Base):
+    __tablename__ = "drizby_connections"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    client_id: Mapped[str] = mapped_column(String(255))
+    redirect_uri: Mapped[str] = mapped_column(String(1000), default="")
+    public_url: Mapped[str] = mapped_column(String(1000), default="")
+    encrypted_access_token: Mapped[str] = mapped_column(Text)
+    encrypted_refresh_token: Mapped[str | None] = mapped_column(Text, nullable=True)
+    token_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    connected_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow
+    )
+    user: Mapped["User"] = relationship(back_populates="drizby_connection")
+
+
+class DrizbyOAuthState(Base):
+    __tablename__ = "drizby_oauth_states"
+
+    state: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    client_id: Mapped[str] = mapped_column(String(255))
+    redirect_uri: Mapped[str] = mapped_column(String(1000))
+    internal_url: Mapped[str] = mapped_column(String(1000))
+    public_url: Mapped[str] = mapped_column(String(1000))
+    encrypted_code_verifier: Mapped[str] = mapped_column(Text)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
 class PremiumEntitlement(Base):
     __tablename__ = "premium_entitlements"
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
@@ -226,6 +262,14 @@ with engine.begin() as connection:
         connection.execute(text(
             "ALTER TABLE user_settings ADD COLUMN local_browser_origins JSON NOT NULL DEFAULT '[]'"
         ))
+    drizby_connection_columns = {
+        column["name"] for column in inspect(connection).get_columns("drizby_connections")
+    }
+    for column in ("redirect_uri", "public_url"):
+        if column not in drizby_connection_columns:
+            connection.execute(text(
+                f"ALTER TABLE drizby_connections ADD COLUMN {column} VARCHAR(1000) NOT NULL DEFAULT ''"
+            ))
     if connection.dialect.name != "sqlite":
         action_column = next(
             column for column in inspect(connection).get_columns("browser_actions")

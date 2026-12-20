@@ -131,6 +131,10 @@ services:
       DOCUMENT_STORAGE_DIR: /data/documents
       GIS_WORKER_URL: http://gis-worker:8767
       GIS_WORKER_TOKEN: "${GIS_WORKER_TOKEN:-local-development-gis-worker}"
+      DRIZBY_MCP_INTERNAL_URL: http://drizby:3461
+      DRIZBY_MCP_PUBLIC_URL: "${DRIZBY_APP_URL:-http://localhost:3461}"
+      DRIZBY_OAUTH_REDIRECT_URI: "${DRIZBY_OAUTH_REDIRECT_URI:-http://localhost:5173/api/drizby/oauth/callback}"
+      DRIZBY_VESPER_URL: "${DRIZBY_VESPER_URL:-http://localhost:5173}"
       CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost:5173}"
     volumes:
       - ./backend/data:/data
@@ -159,12 +163,15 @@ services:
       - vesper
       - document-internal
       - gis-internal
+      - drizby
 
   frontend:
     image: vesper-frontend:latest
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      args:
+        VITE_DRIZBY_URL: "${VITE_DRIZBY_URL:-}"
     container_name: vesper-frontend
     depends_on:
       backend:
@@ -175,8 +182,45 @@ services:
     networks:
       - vesper
 
+  drizby:
+    image: ghcr.io/cliftonc/drizby:main
+    environment:
+      APP_NAME: Drizby
+      APP_URL: "${DRIZBY_APP_URL:-http://localhost:3461}"
+      OAUTH_JWT_SECRET: "${DRIZBY_OAUTH_JWT_SECRET:?Set DRIZBY_OAUTH_JWT_SECRET in the root .env file}"
+      ENCRYPTION_SECRET: "${DRIZBY_ENCRYPTION_SECRET:?Set DRIZBY_ENCRYPTION_SECRET in the root .env file}"
+      HOUSTON_ENABLED: "false"
+    ports:
+      - "127.0.0.1:${DRIZBY_PORT:-3461}:3461"
+    volumes:
+      - drizby-data:/app/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+    mem_limit: 2g
+    cpus: 2
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3461/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    networks:
+      - drizby
+
 networks:
   vesper:
+    driver: bridge
+  drizby:
     driver: bridge
   document-internal:
     driver: bridge
@@ -184,3 +228,6 @@ networks:
   gis-internal:
     driver: bridge
     internal: true
+
+volumes:
+  drizby-data:
