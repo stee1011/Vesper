@@ -81,6 +81,7 @@ WORKSPACE_PREVIEW_EXTENSIONS = {".html", ".htm", ".png", ".jpg", ".jpeg", ".webp
 MAX_DOCUMENT_ACTIONS_PER_RESPONSE = 4
 MAX_GIS_ACTIONS_PER_RESPONSE = 4
 MAX_DRIZBY_ACTIONS_PER_RESPONSE = 8
+MAX_TOOL_CALL_ROUNDS_PER_RESPONSE = 8
 BROWSER_INTENT_PATTERN = re.compile(
     r"\b(?:open|visit|browse|navigate|inspect|read|summarize|click|fill|download|screenshot|capture|pdf|log\s*in|login|sign\s*in)\b",
     re.IGNORECASE,
@@ -850,6 +851,27 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                                 ),
                             },
                         )
+                    else:
+                        available_drizby_names = ", ".join(
+                            f"`{name}`" for name in sorted(drizby_tool_aliases)
+                        )
+                        model_messages.insert(
+                            1,
+                            {
+                                "role": "system",
+                                "content": (
+                                    "The exact Drizby tools available in this request are: "
+                                    f"{available_drizby_names}. Never invent or rename a tool. "
+                                    "For analytics, call drizby_discover first if listed and follow "
+                                    "its returned schema and query guidance. For a cross-cube query, "
+                                    "call drizby_validate before drizby_load when both are listed, "
+                                    "then use any validated correction. Do not repeat an identical "
+                                    "Drizby call after seeing its result; make one concrete correction "
+                                    "if needed, otherwise stop and report the returned error. Keep "
+                                    "progress updates brief and do not repeat apologies."
+                                ),
+                            },
+                        )
                 except DrizbyIntegrationError as error:
                     model_messages.insert(
                         1,
@@ -1160,6 +1182,8 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                 document_action_count = 0
                 gis_action_count = 0
                 drizby_action_count = 0
+                tool_call_round_count = 0
+                drizby_call_signatures: set[str] = set()
                 while True:
                     available_tools = [python_tool, r_tool]
                     if browser_action_count < MAX_BROWSER_ACTIONS_PER_RESPONSE:
@@ -1287,11 +1311,21 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                         yield "event: done\ndata: [DONE]\n\n"
                         break
                     normalized_calls = [tool_calls[index] for index in sorted(tool_calls)]
+                    if tool_call_round_count >= MAX_TOOL_CALL_ROUNDS_PER_RESPONSE:
+                        failure_message = (
+                            "Stopped after too many tool-call rounds. The model may be looping; "
+                            "retry with a more specific request."
+                        )
+                        assistant.status = "error"
+                        yield f"event: error\ndata: {failure_message}\n\n"
+                        break
+                    tool_call_round_count += 1
                     model_messages.append({
                         "role": "assistant",
                         "content": "".join(round_content) or None,
                         "tool_calls": normalized_calls,
                     })
+                    stop_tool_loop = False
                     for call in normalized_calls:
                         name = call["function"]["name"]
                         try:
@@ -1618,11 +1652,29 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                                     f"{json.dumps({'action': f'qgis_{action}', 'status': 'complete'}, ensure_ascii=False)}\n\n"
                                 )
                             elif name in drizby_tool_aliases:
-                                drizby_action_count += 1
-                                if drizby_action_count > MAX_DRIZBY_ACTIONS_PER_RESPONSE:
-                                    raise DrizbyIntegrationError(
-                                        "Drizby action limit reached for this response."
+                                signature = json.dumps(
+                                    {"name": name, "arguments": arguments},
+                                    ensure_ascii=False,
+                                    sort_keys=True,
+                                    separators=(",", ":"),
+                                )
+                                if signature in drizby_call_signatures:
+                                    failure_message = (
+                                        "Stopped because the model repeated an identical Drizby "
+                                        "tool call. Continue from the existing result or revise the query."
                                     )
+                                    assistant.status = "error"
+                                    yield f"event: error\ndata: {failure_message}\n\n"
+                                    stop_tool_loop = True
+                                    break
+                                if drizby_action_count >= MAX_DRIZBY_ACTIONS_PER_RESPONSE:
+                                    failure_message = "Stopped after reaching the Drizby tool-call limit for this response."
+                                    assistant.status = "error"
+                                    yield f"event: error\ndata: {failure_message}\n\n"
+                                    stop_tool_loop = True
+                                    break
+                                drizby_call_signatures.add(signature)
+                                drizby_action_count += 1
                                 yield (
                                     "event: activity\ndata: "
                                     f"{json.dumps({'label': 'Querying Drizby analytics', 'phase': 'working'})}\n\n"
@@ -1633,7 +1685,14 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                                     arguments,
                                 )
                             else:
-                                raise ValueError("Unsupported tool request.")
+                                failure_message = (
+                                    "The model requested a tool that is unavailable in this response. "
+                                    "Retry the request so it can use the tools currently connected."
+                                )
+                                assistant.status = "error"
+                                yield f"event: error\ndata: {failure_message}\n\n"
+                                stop_tool_loop = True
+                                break
                         except (
                             ValueError,
                             json.JSONDecodeError,
@@ -1658,6 +1717,8 @@ async def stream_message(conversation_id: int, payload: MessageCreate, db: Sessi
                             "event: activity\ndata: "
                             f"{json.dumps({'label': 'Thinking', 'phase': 'working'})}\n\n"
                         )
+                    if stop_tool_loop:
+                        break
             if not truncated and not content_parts:
                 if not failure_message:
                     failure_message = "The model finished without a final answer. Please try again or increase Max tokens."

@@ -26,8 +26,9 @@ from app.schemas.schemas import MessageCreate
 class FakeModelResponse:
     status_code = 200
 
-    def __init__(self, tool_call: bool):
+    def __init__(self, tool_call: bool, arguments=None):
         self.tool_call = tool_call
+        self.arguments = arguments or {"query": "sales"}
 
     async def aread(self):
         return b""
@@ -43,7 +44,7 @@ class FakeModelResponse:
                             "type": "function",
                             "function": {
                                 "name": "drizby_query",
-                                "arguments": json.dumps({"query": "sales"}),
+                                "arguments": json.dumps(self.arguments),
                             },
                         }]
                     },
@@ -73,8 +74,10 @@ class FakeStream:
 
 
 class FakeModelClient:
-    def __init__(self, **_):
+    def __init__(self, repeat_tool_call=False, unique_tool_calls=False, **_):
         self.request_bodies = []
+        self.repeat_tool_call = repeat_tool_call
+        self.unique_tool_calls = unique_tool_calls
 
     async def __aenter__(self):
         return self
@@ -84,7 +87,10 @@ class FakeModelClient:
 
     def stream(self, *_args, **kwargs):
         self.request_bodies.append(kwargs["json"])
-        return FakeStream(FakeModelResponse(len(self.request_bodies) == 1))
+        call_index = len(self.request_bodies) - 1
+        tool_call = self.repeat_tool_call or self.unique_tool_calls or call_index == 0
+        arguments = {"query": f"sales-{call_index}"} if self.unique_tool_calls else None
+        return FakeStream(FakeModelResponse(tool_call, arguments))
 
 
 class DrizbyIntegrationTests(unittest.TestCase):
@@ -331,7 +337,7 @@ class DrizbyIntegrationTests(unittest.TestCase):
                 "http://drizby:3461",
             )
 
-    def test_chat_exposes_and_dispatches_user_scoped_drizby_tools(self):
+    def run_chat_with_drizby_tool(self, model_client):
         conversation = Conversation(user_id=self.user.id)
         self.db.add(conversation)
         self.db.add(
@@ -343,7 +349,7 @@ class DrizbyIntegrationTests(unittest.TestCase):
             )
         )
         self.db.commit()
-        model_client = FakeModelClient()
+        dispatched_arguments = []
 
         async def list_tools(_user_id):
             return [{
@@ -359,7 +365,7 @@ class DrizbyIntegrationTests(unittest.TestCase):
         async def call_tool(user_id, tool_name, arguments):
             self.assertEqual(user_id, self.user.id)
             self.assertEqual(tool_name, "query")
-            self.assertEqual(arguments, {"query": "sales"})
+            dispatched_arguments.append(arguments)
             return {"content": [{"type": "text", "text": "Three sales rows."}]}
 
         async def run_chat():
@@ -378,13 +384,24 @@ class DrizbyIntegrationTests(unittest.TestCase):
                 events = []
                 async for event in response.body_iterator:
                     events.append(event.decode() if isinstance(event, bytes) else event)
-                return "".join(events), tool_call
+                return "".join(events)
 
-        events, tool_call = asyncio.run(run_chat())
-        self.assertEqual(tool_call.await_count, 1)
+        events = asyncio.run(run_chat())
+        return events, dispatched_arguments
+
+    def test_chat_exposes_and_dispatches_user_scoped_drizby_tools(self):
+        model_client = FakeModelClient()
+        events, dispatched_arguments = self.run_chat_with_drizby_tool(model_client)
+
+        self.assertEqual(dispatched_arguments, [{"query": "sales"}])
         self.assertIn("drizby_query", [
             tool["function"]["name"] for tool in model_client.request_bodies[0]["tools"]
         ])
+        self.assertTrue(any(
+            message.get("role") == "system"
+            and "`drizby_query`" in message.get("content", "")
+            for message in model_client.request_bodies[0]["messages"]
+        ))
         self.assertTrue(
             any(
                 message.get("role") == "tool"
@@ -394,6 +411,21 @@ class DrizbyIntegrationTests(unittest.TestCase):
         )
         self.assertIn("Drizby returned three rows.", events)
         self.assertIn("event: done", events)
+
+    def test_chat_stops_repeated_identical_drizby_calls(self):
+        model_client = FakeModelClient(repeat_tool_call=True)
+        events, dispatched_arguments = self.run_chat_with_drizby_tool(model_client)
+
+        self.assertEqual(dispatched_arguments, [{"query": "sales"}])
+        self.assertEqual(len(model_client.request_bodies), 2)
+        self.assertIn("repeated an identical Drizby tool call", events)
+
+    def test_chat_caps_tool_call_rounds(self):
+        model_client = FakeModelClient(unique_tool_calls=True)
+        events, dispatched_arguments = self.run_chat_with_drizby_tool(model_client)
+
+        self.assertEqual(len(dispatched_arguments), routes.MAX_TOOL_CALL_ROUNDS_PER_RESPONSE)
+        self.assertIn("too many tool-call rounds", events)
 
 
 if __name__ == "__main__":
