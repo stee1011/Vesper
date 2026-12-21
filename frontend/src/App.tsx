@@ -2009,8 +2009,8 @@ function App() {
       const result = await response.json()
       if (!response.ok) throw new Error(result.detail || 'Could not start Drizby authorization.')
       const authorizationUrl = new URL(result.authorization_url)
-      if (authorizationUrl.origin !== new URL(DRIZBY_BI_URL).origin) {
-        throw new Error('Drizby returned an unexpected authorization URL.')
+      if (!['http:', 'https:'].includes(authorizationUrl.protocol) || authorizationUrl.username || authorizationUrl.password) {
+        throw new Error('Drizby returned an unsupported authorization URL.')
       }
       window.location.assign(authorizationUrl.toString())
     } catch (error) {
