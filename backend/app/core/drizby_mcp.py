@@ -15,9 +15,11 @@ from ..models.database import DrizbyConnection, engine
 
 logger = logging.getLogger(__name__)
 MCP_PROTOCOL_VERSION = "2024-11-05"
+DASHBOARDS_WRITE_SCOPE = "dashboards:write"
 MAX_DRIZBY_TOOLS = 24
 MAX_DRIZBY_SCHEMA_BYTES = 16_000
 MAX_DRIZBY_RESULT_CHARS = 100_000
+DASHBOARD_CHART_TYPES = {"bar", "line", "area", "pie", "table"}
 
 
 class DrizbyIntegrationError(RuntimeError):
@@ -103,7 +105,7 @@ async def get_oauth_metadata(
     *,
     internal_url: str | None = None,
     public_url: str | None = None,
-) -> dict[str, str]:
+) -> dict[str, Any]:
     internal_url = _validated_base_url(internal_url or settings.drizby_mcp_internal_url)
     public_url = _validated_base_url(
         public_url or settings.drizby_mcp_public_url, public=True
@@ -128,6 +130,11 @@ async def get_oauth_metadata(
         raise DrizbyIntegrationError("Drizby returned invalid OAuth metadata.") from error
     if not isinstance(metadata, dict):
         raise DrizbyIntegrationError("Drizby returned invalid OAuth metadata.")
+    supported_scopes = metadata.get("scopes_supported", [])
+    if not isinstance(supported_scopes, list) or any(
+        not isinstance(scope, str) for scope in supported_scopes
+    ):
+        raise DrizbyIntegrationError("Drizby returned invalid OAuth scope metadata.")
 
     return {
         "authorization_endpoint": _metadata_endpoint(
@@ -146,6 +153,7 @@ async def get_oauth_metadata(
             metadata.get("revocation_endpoint"), public_url, internal_url
         ) if metadata.get("revocation_endpoint") else "",
         "mcp_url": f"{internal_url}/mcp",
+        "scopes_supported": supported_scopes,
     }
 
 
@@ -185,7 +193,7 @@ async def register_oauth_client(
 
 
 def build_authorization_url(
-    metadata: dict[str, str],
+    metadata: dict[str, Any],
     client_id: str,
     redirect_uri: str,
     state: str,
@@ -198,7 +206,7 @@ def build_authorization_url(
             "response_type": "code",
             "client_id": client_id,
             "redirect_uri": redirect_uri,
-            "scope": "mcp:read",
+            "scope": f"mcp:read {DASHBOARDS_WRITE_SCOPE}",
             "state": state,
             "code_challenge": code_challenge,
             "code_challenge_method": "S256",
@@ -561,3 +569,105 @@ async def call_user_tool(user_id: int, remote_name: str, arguments: dict[str, An
     async with httpx.AsyncClient(timeout=httpx.Timeout(45.0)) as client:
         async with DrizbyMcpSession(f"{internal_url}/mcp", access_token, client=client) as session:
             return await session.call_tool(remote_name, arguments)
+
+
+def build_dashboard_draft(arguments: dict[str, Any]) -> tuple[str, str, dict[str, Any]]:
+    name = arguments.get("name")
+    description = arguments.get("description", "")
+    raw_portlets = arguments.get("portlets")
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 120:
+        raise ValueError("Dashboard name must contain 1-120 characters.")
+    if not isinstance(description, str) or len(description) > 300:
+        raise ValueError("Dashboard description must be no more than 300 characters.")
+    if not isinstance(raw_portlets, list) or not 1 <= len(raw_portlets) <= 12:
+        raise ValueError("A dashboard must contain between 1 and 12 charts.")
+
+    portlets = []
+    for index, raw_portlet in enumerate(raw_portlets):
+        if not isinstance(raw_portlet, dict):
+            raise ValueError(f"Chart {index + 1} must be an object.")
+        title = raw_portlet.get("title")
+        query = raw_portlet.get("query")
+        chart_type = raw_portlet.get("chart_type")
+        if not isinstance(title, str) or not title.strip() or len(title.strip()) > 120:
+            raise ValueError(f"Chart {index + 1} needs a title of 1-120 characters.")
+        if not isinstance(query, dict) or not query:
+            raise ValueError(f"Chart {index + 1} needs a non-empty Drizby query.")
+        if not isinstance(chart_type, str) or chart_type not in DASHBOARD_CHART_TYPES:
+            raise ValueError(f"Chart {index + 1} uses an unsupported chart type.")
+
+        measures = query.get("measures", [])
+        dimensions = query.get("dimensions", [])
+        time_dimensions = query.get("timeDimensions", [])
+        if not isinstance(measures, list) or not all(isinstance(item, str) for item in measures):
+            raise ValueError(f"Chart {index + 1} has invalid measures.")
+        if not isinstance(dimensions, list) or not all(isinstance(item, str) for item in dimensions):
+            raise ValueError(f"Chart {index + 1} has invalid dimensions.")
+        if not isinstance(time_dimensions, list) or any(
+            not isinstance(item, dict) or not isinstance(item.get("dimension"), str)
+            for item in time_dimensions
+        ):
+            raise ValueError(f"Chart {index + 1} has invalid time dimensions.")
+        if len(json.dumps(query, ensure_ascii=False).encode("utf-8")) > 10_000:
+            raise ValueError(f"Chart {index + 1} query exceeds the allowed size.")
+
+        x_axis = dimensions + [item["dimension"] for item in time_dimensions]
+        y_axis = measures
+        portlets.append(
+            {
+                "id": f"vesper-chart-{index + 1}",
+                "title": title.strip(),
+                "query": json.dumps(query, ensure_ascii=False, indent=2),
+                "chartType": chart_type,
+                "chartConfig": (
+                    {}
+                    if chart_type == "table"
+                    else {"xAxis": x_axis, "yAxis": y_axis, "series": []}
+                ),
+                "displayConfig": {"showLegend": len(measures) > 1},
+                "w": 6,
+                "h": 5 if chart_type == "table" else 4,
+                "x": (index % 2) * 6,
+                "y": (index // 2) * 5,
+            }
+        )
+
+    return name.strip(), description.strip(), {"portlets": portlets}
+
+
+async def create_user_dashboard(
+    user_id: int,
+    *,
+    name: str,
+    description: str,
+    config: dict[str, Any],
+) -> dict[str, Any]:
+    access_token = await get_user_access_token(user_id)
+    if access_token is None:
+        raise DrizbyIntegrationError("Connect Drizby in Vesper Settings before saving a dashboard.")
+    internal_url = _validated_base_url(settings.drizby_mcp_internal_url)
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(45.0)) as client:
+            response = await client.post(
+                f"{internal_url}/api/analytics-pages",
+                headers={"Authorization": f"Bearer {access_token}"},
+                json={"name": name, "description": description, "config": config},
+            )
+    except httpx.HTTPError as error:
+        raise DrizbyIntegrationError("Could not reach Drizby to save the dashboard.") from error
+    if response.status_code == 403:
+        raise DrizbyIntegrationError(
+            "Drizby denied dashboard creation. Reconnect and approve dashboard-write access."
+        )
+    if response.status_code >= 400:
+        raise DrizbyIntegrationError(
+            f"Drizby dashboard creation failed (HTTP {response.status_code})."
+        )
+    try:
+        result = response.json()
+    except ValueError as error:
+        raise DrizbyIntegrationError("Drizby returned an invalid dashboard response.") from error
+    page = result.get("data") if isinstance(result, dict) else None
+    if not isinstance(page, dict) or not isinstance(page.get("id"), int):
+        raise DrizbyIntegrationError("Drizby returned an invalid dashboard response.")
+    return {"id": page["id"], "name": page.get("name", name)}

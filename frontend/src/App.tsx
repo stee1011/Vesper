@@ -28,7 +28,8 @@ type Conversation = { id: number; user_id: number; title: string; model: string;
 type ImageAttachment = { id?: number; name: string; media_type: string; data_url: string }
 type PendingImage = { id: string; file: File; previewUrl: string }
 type PendingDocument = { id: string; file: File }
-type Message = { id: number; role: 'user' | 'assistant'; content: string; reasoning_content: string; status: string; created_at: string; activity?: string; attachments?: ImageAttachment[] }
+type DashboardConfirmation = { id: string; name: string; description: string; portlet_count: number; charts: { title: string; chart_type: string }[]; status: 'pending' | 'processing' | 'saved' | 'cancelled' | 'failed' | 'expired'; expires_at: string; page_id: number | null }
+type Message = { id: number; role: 'user' | 'assistant'; content: string; reasoning_content: string; status: string; created_at: string; activity?: string; attachments?: ImageAttachment[]; dashboard_confirmation?: DashboardConfirmation | null }
 type PythonOutput = { output_type: string; name?: string; text?: string; data?: Record<string, unknown>; ename?: string; evalue?: string; traceback?: string[] }
 type PythonExecution = { id: string; code: string; source: string; language?: string; status: string; outputs: PythonOutput[]; error: string; created_at: string }
 type TerminalEntry = { id: string; command: string; cwd: string; stdout: string; stderr: string; exit_code?: number; timed_out?: boolean; truncated?: boolean; running: boolean }
@@ -40,7 +41,7 @@ type ChatTimelineEntry =
   | { type: 'browser'; action: BrowserAction; index: number }
   | { type: 'document'; asset: DocumentArtifact; index: number }
 type User = { id: number; username: string; email: string; is_developer: boolean }
-type DrizbyStatus = { connected: boolean; connected_at: string | null }
+type DrizbyStatus = { connected: boolean; connected_at: string | null; can_write_dashboards: boolean }
 type ModelOption = { id: string; name: string; tier: 'standard' | 'premium'; description: string; supports_images: boolean }
 type ModelCatalog = { premium_enabled: boolean; premium_configured: boolean; models: ModelOption[] }
 const PREMIUM_MODEL_ID = 'stepfun-ai/step-5-preview'
@@ -1037,10 +1038,25 @@ function groupConversations(items: Conversation[]) {
   return groups
 }
 
-function MessageView({ message, canManage, onCopy, onEdit, onDelete }: { message: Message; canManage: boolean; onCopy: () => void; onEdit: () => void; onDelete: () => void }) {
+function MessageView({ message, canManage, onCopy, onEdit, onDelete, onDashboardAction }: { message: Message; canManage: boolean; onCopy: () => void; onEdit: () => void; onDelete: () => void; onDashboardAction: (draftId: string, action: 'confirm' | 'cancel') => Promise<void> }) {
   const [thinkingOpen, setThinkingOpen] = useState(false)
   const [feedback, setFeedback] = useState<'up' | 'down' | null>(null)
+  const [dashboardBusy, setDashboardBusy] = useState(false)
+  const [dashboardError, setDashboardError] = useState('')
   const isWorking = message.role === 'assistant' && ['connecting', 'streaming'].includes(message.status)
+  const dashboard = message.dashboard_confirmation
+  const runDashboardAction = async (action: 'confirm' | 'cancel') => {
+    if (!dashboard || dashboardBusy) return
+    setDashboardBusy(true)
+    setDashboardError('')
+    try {
+      await onDashboardAction(dashboard.id, action)
+    } catch (error) {
+      setDashboardError(error instanceof Error ? error.message : 'Could not update this dashboard draft.')
+    } finally {
+      setDashboardBusy(false)
+    }
+  }
   return (
     <article className={`message ${message.role}`}>
       {isWorking && (
@@ -1092,6 +1108,30 @@ function MessageView({ message, canManage, onCopy, onEdit, onDelete }: { message
                 </figure>
               ))}
             </div>
+          )}
+          {dashboard && (
+            <section className={`dashboard-confirmation ${dashboard.status}`} aria-label="Drizby dashboard draft">
+              <header><BarChart3 size={17} /><div><strong>{dashboard.name}</strong><span>Drizby dashboard draft · {dashboard.portlet_count} charts</span></div><small>{dashboard.status}</small></header>
+              {dashboard.description && <p>{dashboard.description}</p>}
+              <ul>{dashboard.charts.map((chart, index) => <li key={`${chart.title}-${index}`}><span>{chart.title}</span><small>{chart.chart_type}</small></li>)}</ul>
+              {dashboard.status === 'pending' && canManage && (
+                <div className="dashboard-confirmation-actions">
+                  <span>Review the chart list, then explicitly confirm to save this dashboard in Drizby.</span>
+                  <div>
+                    <button type="button" className="dashboard-save-button" disabled={dashboardBusy} onClick={() => void runDashboardAction('confirm')}>
+                      {dashboardBusy ? 'Saving…' : 'Save to Drizby'}
+                    </button>
+                    <button type="button" className="dashboard-cancel-button" disabled={dashboardBusy} onClick={() => void runDashboardAction('cancel')}>Cancel</button>
+                  </div>
+                </div>
+              )}
+              {dashboard.status === 'saved' && <p role="status">Saved to Drizby.</p>}
+              {dashboard.status === 'expired' && <p>This draft expired. Ask Vesper to prepare it again.</p>}
+              {dashboard.status === 'cancelled' && <p>This draft was cancelled.</p>}
+              {dashboard.status === 'failed' && <p>The save did not complete. You can ask Vesper to prepare a new draft.</p>}
+              {dashboard.status === 'processing' && <p role="status">Saving dashboard to Drizby…</p>}
+              {dashboardError && <p className="dashboard-confirmation-error" role="alert">{dashboardError}</p>}
+            </section>
           )}
         </div>
       )}
@@ -1158,11 +1198,11 @@ function App() {
   ))
   const [drizbyNotice, setDrizbyNotice] = useState(() => (
     drizbyCallbackResult === 'connected'
-      ? 'Drizby BI is connected and ready for read-only analytics.'
+      ? 'Drizby authorization is complete. Check the connection status below.'
       : ''
   ))
   const [developerOpen, setDeveloperOpen] = useState(false)
-  const [settings, setSettings] = useState({ preferred_model: 'thinkingmachines/inkling-2-mini', temperature: 1, top_p: 1, max_tokens: 16384, reasoning_effort: 'medium', theme: 'light', local_browser_origins: [] as string[] })
+  const [settings, setSettings] = useState({ preferred_model: 'thinkingmachines/inkling-2-mini', temperature: 1, top_p: 1, max_tokens: 16384, reasoning_effort: 'medium', theme: 'light', local_browser_origins: [] as string[], drizby_auto_approve_dashboards: false })
   const [modelCatalog, setModelCatalog] = useState<ModelCatalog>({ premium_enabled: false, premium_configured: false, models: [] })
   const [modelCatalogLoading, setModelCatalogLoading] = useState(false)
   const [modelMenuOpen, setModelMenuOpen] = useState(false)
@@ -1944,6 +1984,11 @@ function App() {
               ? current.map(item => item.id === asset.id ? asset : item)
               : [...current, asset].sort((left, right) => Date.parse(left.created_at) - Date.parse(right.created_at)))
             setDocumentActivity('')
+          } else if (event === 'dashboard_confirmation') {
+            const draft = JSON.parse(data) as DashboardConfirmation
+            setMessages(current => current.map(message => message.id === assistant.id
+              ? { ...message, dashboard_confirmation: draft }
+              : message))
           } else if (event === 'done') completed = true
           else if (event === 'error') throw new Error(data)
         }
@@ -1970,6 +2015,32 @@ function App() {
       abortRef.current = null
       sendingRef.current = false
     }
+  }
+
+  async function handleDashboardAction(draftId: string, action: 'confirm' | 'cancel') {
+    const response = await api(`/drizby/dashboard-drafts/${draftId}/${action}`, token, { method: 'POST' })
+    const result = await response.json()
+    if (!response.ok) {
+      if (activeId !== null) {
+        const messagesResponse = await api(`/conversations/${activeId}/messages`, token)
+        if (messagesResponse.ok) setMessages(await messagesResponse.json())
+      }
+      if (response.status === 410) {
+        setMessages(current => current.map(message => message.dashboard_confirmation?.id === draftId
+          ? {
+              ...message,
+              dashboard_confirmation: {
+                ...message.dashboard_confirmation,
+                status: 'expired',
+              },
+            }
+          : message))
+      }
+      throw new Error(result.detail || `Could not ${action} this dashboard draft.`)
+    }
+    setMessages(current => current.map(message => message.dashboard_confirmation?.id === draftId
+      ? { ...message, dashboard_confirmation: result as DashboardConfirmation }
+      : message))
   }
 
   async function editMessage(message: Message) {
@@ -2026,7 +2097,7 @@ function App() {
       const response = await api('/drizby/connection', token, { method: 'DELETE' })
       const result = await response.json()
       if (!response.ok) throw new Error(result.detail || 'Could not disconnect Drizby.')
-      setDrizbyStatus({ connected: false, connected_at: null })
+      setDrizbyStatus({ connected: false, connected_at: null, can_write_dashboards: false })
       setDrizbyNotice(
         result.revoked
           ? 'Drizby has been disconnected from this Vesper account.'
@@ -2171,7 +2242,7 @@ function App() {
             ? <div className="welcome"><VesperLogo className="welcome-logo" chat /><h1>Intelligence at your fingertips.</h1><p>Explore ideas, solve problems, write code, and think deeper.</p><div className="prompt-grid">{[['Design a system','Sketch a clear architecture for a small collaborative workspace'],['Review my code','Help me find edge cases and improve maintainability'],['Explain a concept','Explain an advanced topic with practical examples'],['Write something','Draft a concise technical document or thoughtful email']].map(([title,prompt]) => <button key={title} onClick={() => send(prompt)}><strong>{title}</strong><span>{prompt}</span></button>)}</div></div>
             : <div className="message-list">
               {timeline.map(entry => entry.type === 'message'
-                ? <MessageView key={`${entry.message.role}-${entry.message.id}`} message={entry.message} canManage={isConversationOwner} onCopy={() => navigator.clipboard.writeText(entry.message.content)} onEdit={() => editMessage(entry.message)} onDelete={() => deleteMessage(entry.message)} />
+                ? <MessageView key={`${entry.message.role}-${entry.message.id}`} message={entry.message} canManage={isConversationOwner} onCopy={() => navigator.clipboard.writeText(entry.message.content)} onEdit={() => editMessage(entry.message)} onDelete={() => deleteMessage(entry.message)} onDashboardAction={handleDashboardAction} />
                 : entry.type === 'execution'
                   ? <div className="python-execution-list" key={`python-${entry.execution.id}`}><PythonExecutionCell execution={entry.execution} /></div>
                   : entry.type === 'browser'
@@ -2395,13 +2466,17 @@ function App() {
             <section className="drizby-access-settings">
               <h3>Drizby BI connection</h3>
               <p>
-                Connect Vesper to your standalone Drizby instance so the assistant can use its
-                read-only analytics tools. First, finish Drizby setup, add a data connection, and
-                enable MCP in Settings → Server Features.
+                Connect Vesper to your standalone Drizby instance to use its analytics tools.
+                Dashboard saves require the separate Drizby write authorization. Auto-save applies
+                only to your account and only when you enable the option below.
               </p>
               <div className="drizby-connection-row">
                 <span className={drizbyStatus?.connected ? 'drizby-connected' : ''}>
-                  {drizbyStatus === null ? 'Checking connection…' : drizbyStatus.connected ? 'Connected' : 'Not connected'}
+                  {drizbyStatus === null
+                    ? 'Checking connection…'
+                    : drizbyStatus.connected
+                      ? drizbyStatus.can_write_dashboards ? 'Connected · dashboard writes authorized' : 'Connected · read only'
+                      : 'Not connected'}
                 </span>
                 {drizbyStatus?.connected ? (
                   <button type="button" className="drizby-secondary-button" disabled={drizbyBusy} onClick={() => void disconnectDrizby()}>
@@ -2413,6 +2488,25 @@ function App() {
                   </button>
                 )}
               </div>
+              {drizbyStatus?.connected && !drizbyStatus.can_write_dashboards && (
+                <button type="button" className="drizby-connect-button" disabled={drizbyBusy} onClick={() => void connectDrizby()}>
+                  {drizbyBusy ? 'Connecting…' : 'Enable dashboard writes'}
+                </button>
+              )}
+              <label className="drizby-auto-approve-toggle">
+                <input
+                  type="checkbox"
+                  checked={settings.drizby_auto_approve_dashboards}
+                  onChange={event => setSettings(current => ({
+                    ...current,
+                    drizby_auto_approve_dashboards: event.target.checked,
+                  }))}
+                />
+                <span>
+                  <strong>Automatically save Drizby dashboards</strong>
+                  <small>When enabled, your requested dashboards are saved immediately without an approval click.</small>
+                </span>
+              </label>
               {drizbyConnectionError && <p className="drizby-connection-error" role="alert">{drizbyConnectionError}</p>}
               {drizbyNotice && <p className="drizby-connection-notice" role="status">{drizbyNotice}</p>}
             </section>

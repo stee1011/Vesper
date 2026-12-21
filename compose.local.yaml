@@ -1,0 +1,6 @@
+services:
+  drizby:
+    image: vesper-local-drizby:latest
+    build:
+      context: ../drizby
+      dockerfile: Dockerfile

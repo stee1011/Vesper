@@ -3045,6 +3045,41 @@ html[data-theme="dark"] .premium-unlock-form input {
   background: var(--chat-accent);
 }
 
+.settings-modal .drizby-auto-approve-toggle {
+  justify-content: flex-start;
+  align-items: flex-start;
+  gap: 9px;
+  margin: 14px 0;
+  padding: 11px;
+  border: 1px solid var(--chat-line);
+  border-radius: 7px;
+  background: var(--chat-surface);
+}
+
+.settings-modal .drizby-auto-approve-toggle input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  margin: 1px 0 0;
+  accent-color: var(--chat-accent);
+}
+
+.drizby-auto-approve-toggle > span {
+  display: grid;
+  gap: 3px;
+}
+
+.drizby-auto-approve-toggle strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.drizby-auto-approve-toggle small {
+  color: var(--chat-muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
 .drizby-connect-button:disabled,
 .drizby-secondary-button:disabled {
   opacity: 0.56;
@@ -3063,6 +3098,124 @@ html[data-theme="dark"] .premium-unlock-form input {
 
 .drizby-access-settings .drizby-connection-notice {
   color: var(--chat-accent);
+}
+
+.dashboard-confirmation {
+  max-width: 580px;
+  margin-top: 16px;
+  padding: 14px;
+  border: 1px solid var(--chat-line);
+  border-radius: 10px;
+  background: var(--chat-surface);
+  color: var(--chat-text);
+  font-size: 13px;
+}
+
+.dashboard-confirmation > header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.dashboard-confirmation > header > svg {
+  flex: 0 0 auto;
+  color: var(--chat-accent);
+}
+
+.dashboard-confirmation > header > div {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+
+.dashboard-confirmation > header strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dashboard-confirmation > header span,
+.dashboard-confirmation > header small,
+.dashboard-confirmation > p,
+.dashboard-confirmation-actions > span {
+  color: var(--chat-muted);
+  font-size: 11px;
+}
+
+.dashboard-confirmation > header > small {
+  text-transform: capitalize;
+}
+
+.dashboard-confirmation > p {
+  margin: 10px 0 0;
+  line-height: 1.5;
+}
+
+.dashboard-confirmation > ul {
+  display: grid;
+  gap: 5px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dashboard-confirmation > ul li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--chat-surface) 86%, var(--chat-line));
+  font-size: 12px;
+}
+
+.dashboard-confirmation > ul small {
+  color: var(--chat-muted);
+  text-transform: capitalize;
+}
+
+.dashboard-confirmation-actions {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--chat-line);
+}
+
+.dashboard-confirmation-actions > div {
+  display: flex;
+  gap: 8px;
+}
+
+.dashboard-save-button,
+.dashboard-cancel-button {
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--chat-line);
+  border-radius: 6px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.dashboard-save-button {
+  border-color: var(--chat-accent);
+  background: var(--chat-accent);
+  color: #fff;
+}
+
+.dashboard-cancel-button {
+  background: var(--chat-surface);
+  color: var(--chat-text);
+}
+
+.dashboard-save-button:disabled,
+.dashboard-cancel-button:disabled {
+  opacity: 0.56;
+  cursor: not-allowed;
+}
+
+.dashboard-confirmation .dashboard-confirmation-error {
+  color: #b14840;
 }
 
 .browser-access-settings h3,

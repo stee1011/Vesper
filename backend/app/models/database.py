@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Any
 from sqlalchemy import create_engine, ForeignKey, Index, String, Text, Float, Integer, DateTime, Boolean, JSON, UniqueConstraint, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, Session
 from ..core.config import settings
@@ -146,6 +147,7 @@ class UserSettings(Base):
     reasoning_effort: Mapped[str] = mapped_column(String(20), default="medium")
     theme: Mapped[str] = mapped_column(String(20), default="light")
     local_browser_origins: Mapped[list[str]] = mapped_column(JSON, default=list)
+    drizby_auto_approve_dashboards: Mapped[bool] = mapped_column(Boolean, default=False)
     user: Mapped["User"] = relationship(back_populates="settings")
 
 
@@ -178,6 +180,7 @@ class DrizbyConnection(Base):
     encrypted_access_token: Mapped[str] = mapped_column(Text)
     encrypted_refresh_token: Mapped[str | None] = mapped_column(Text, nullable=True)
     token_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    granted_scopes: Mapped[list[str]] = mapped_column(JSON, default=list)
     connected_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.utcnow, onupdate=datetime.utcnow
@@ -197,6 +200,26 @@ class DrizbyOAuthState(Base):
     encrypted_code_verifier: Mapped[str] = mapped_column(Text)
     expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class DrizbyDashboardDraft(Base):
+    __tablename__ = "drizby_dashboard_drafts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    conversation_id: Mapped[int] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"), index=True
+    )
+    message_id: Mapped[int] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    description: Mapped[str] = mapped_column(String(300), default="")
+    config: Mapped[dict[str, Any]] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    drizby_page_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class PremiumEntitlement(Base):
@@ -262,6 +285,10 @@ with engine.begin() as connection:
         connection.execute(text(
             "ALTER TABLE user_settings ADD COLUMN local_browser_origins JSON NOT NULL DEFAULT '[]'"
         ))
+    if "drizby_auto_approve_dashboards" not in settings_columns:
+        connection.execute(text(
+            "ALTER TABLE user_settings ADD COLUMN drizby_auto_approve_dashboards BOOLEAN NOT NULL DEFAULT 0"
+        ))
     drizby_connection_columns = {
         column["name"] for column in inspect(connection).get_columns("drizby_connections")
     }
@@ -270,6 +297,10 @@ with engine.begin() as connection:
             connection.execute(text(
                 f"ALTER TABLE drizby_connections ADD COLUMN {column} VARCHAR(1000) NOT NULL DEFAULT ''"
             ))
+    if "granted_scopes" not in drizby_connection_columns:
+        connection.execute(text(
+            "ALTER TABLE drizby_connections ADD COLUMN granted_scopes JSON NOT NULL DEFAULT '[]'"
+        ))
     if connection.dialect.name != "sqlite":
         action_column = next(
             column for column in inspect(connection).get_columns("browser_actions")

@@ -9,20 +9,29 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
-from sqlalchemy import delete
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from ..core.browser_credentials import decrypt_browser_credential, encrypt_browser_credential
 from ..core.config import settings
 from ..core.dependencies import get_current_user
 from ..core.drizby_mcp import (
+    DASHBOARDS_WRITE_SCOPE,
     DrizbyIntegrationError,
     build_authorization_url,
+    create_user_dashboard,
     exchange_authorization_code,
     get_oauth_metadata,
     register_oauth_client,
 )
-from ..models.database import DrizbyConnection, DrizbyOAuthState, User, get_db
+from ..models.database import (
+    Conversation,
+    DrizbyConnection,
+    DrizbyDashboardDraft,
+    DrizbyOAuthState,
+    User,
+    get_db,
+)
 
 
 router = APIRouter()
@@ -98,7 +107,125 @@ def drizby_status(
     return {
         "connected": connection is not None,
         "connected_at": connection.connected_at if connection else None,
+        "can_write_dashboards": bool(
+            connection and DASHBOARDS_WRITE_SCOPE in connection.granted_scopes
+        ),
     }
+
+
+def _dashboard_draft_response(draft: DrizbyDashboardDraft) -> dict[str, object]:
+    portlets = draft.config.get("portlets", []) if isinstance(draft.config, dict) else []
+    charts = [
+        {
+            "title": str(portlet.get("title", "Chart")),
+            "chart_type": str(portlet.get("chartType", "table")),
+        }
+        for portlet in portlets
+        if isinstance(portlet, dict)
+    ] if isinstance(portlets, list) else []
+    return {
+        "id": draft.id,
+        "name": draft.name,
+        "description": draft.description,
+        "portlet_count": len(charts),
+        "charts": charts,
+        "status": draft.status,
+        "expires_at": draft.expires_at,
+        "page_id": draft.drizby_page_id,
+    }
+
+
+@router.get("/conversations/{conversation_id}/drizby-dashboard-drafts")
+def list_drizby_dashboard_drafts(
+    conversation_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    conversation = db.get(Conversation, conversation_id)
+    if conversation is None or conversation.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    drafts = db.scalars(
+        select(DrizbyDashboardDraft)
+        .where(
+            DrizbyDashboardDraft.conversation_id == conversation_id,
+            DrizbyDashboardDraft.user_id == user.id,
+        )
+        .order_by(DrizbyDashboardDraft.created_at.asc())
+    ).all()
+    now = datetime.utcnow()
+    for draft in drafts:
+        if draft.status == "pending" and draft.expires_at <= now:
+            draft.status = "expired"
+    if drafts:
+        db.commit()
+    return [_dashboard_draft_response(draft) for draft in drafts]
+
+
+@router.post("/drizby/dashboard-drafts/{draft_id}/confirm")
+async def confirm_drizby_dashboard_draft(
+    draft_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    draft = db.get(DrizbyDashboardDraft, draft_id)
+    if draft is None or draft.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Dashboard draft not found.")
+    if draft.status != "pending":
+        raise HTTPException(status_code=409, detail="This dashboard draft is no longer pending.")
+    if draft.expires_at <= datetime.utcnow():
+        draft.status = "expired"
+        db.commit()
+        raise HTTPException(status_code=410, detail="This dashboard draft has expired.")
+    connection = db.get(DrizbyConnection, user.id)
+    if connection is None or DASHBOARDS_WRITE_SCOPE not in connection.granted_scopes:
+        raise HTTPException(
+            status_code=403,
+            detail="Reconnect Drizby and approve dashboard-write access before saving.",
+        )
+    transition = db.execute(
+        update(DrizbyDashboardDraft)
+        .where(
+            DrizbyDashboardDraft.id == draft.id,
+            DrizbyDashboardDraft.user_id == user.id,
+            DrizbyDashboardDraft.status == "pending",
+        )
+        .values(status="processing")
+    )
+    if transition.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="This dashboard draft is already being handled.")
+    db.commit()
+    try:
+        result = await create_user_dashboard(
+            user.id,
+            name=draft.name,
+            description=draft.description,
+            config=draft.config,
+        )
+    except DrizbyIntegrationError as error:
+        draft.status = "failed"
+        db.commit()
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    draft.status = "saved"
+    draft.drizby_page_id = result["id"]
+    db.commit()
+    return _dashboard_draft_response(draft)
+
+
+@router.post("/drizby/dashboard-drafts/{draft_id}/cancel")
+def cancel_drizby_dashboard_draft(
+    draft_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    draft = db.get(DrizbyDashboardDraft, draft_id)
+    if draft is None or draft.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Dashboard draft not found.")
+    if draft.status != "pending":
+        raise HTTPException(status_code=409, detail="This dashboard draft is no longer pending.")
+    draft.status = "cancelled"
+    db.commit()
+    return _dashboard_draft_response(draft)
 
 
 @router.post("/drizby/connect")
@@ -111,11 +238,18 @@ async def begin_drizby_connection(
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(15.0)) as client:
             metadata = await get_oauth_metadata(client)
+            required_scopes = {"mcp:read", DASHBOARDS_WRITE_SCOPE}
+            if not required_scopes.issubset(set(metadata["scopes_supported"])):
+                raise DrizbyIntegrationError(
+                    "This Drizby server does not support dashboard-write authorization. "
+                    "Update Drizby, then reconnect."
+                )
             existing = db.get(DrizbyConnection, user.id)
             client_id = (
                 existing.client_id
                 if (
                     existing is not None
+                    and required_scopes.issubset(set(existing.granted_scopes or []))
                     and existing.redirect_uri == redirect_uri
                     and existing.public_url.rstrip("/")
                     == settings.drizby_mcp_public_url.rstrip("/")
@@ -214,6 +348,16 @@ async def drizby_oauth_callback(
             )
         access_token = token_data["access_token"]
         refresh_token = token_data.get("refresh_token")
+        raw_scope = token_data.get("scope")
+        granted_scopes = (
+            raw_scope.split()
+            if isinstance(raw_scope, str)
+            else ["mcp:read", DASHBOARDS_WRITE_SCOPE]
+        )
+        if not {"mcp:read", DASHBOARDS_WRITE_SCOPE}.issubset(set(granted_scopes)):
+            raise DrizbyIntegrationError(
+                "Drizby did not grant the dashboard-write permission. Reconnect and approve it."
+            )
         try:
             encrypted_access_token = encrypt_browser_credential(access_token)
             encrypted_refresh_token = (
@@ -241,6 +385,7 @@ async def drizby_oauth_callback(
                 encrypted_access_token=encrypted_access_token,
                 encrypted_refresh_token=encrypted_refresh_token,
                 token_expires_at=expires_at,
+                granted_scopes=granted_scopes,
             )
             db.add(connection)
         else:
@@ -248,6 +393,7 @@ async def drizby_oauth_callback(
             connection.redirect_uri = pending_data["redirect_uri"]
             connection.public_url = pending_data["public_url"]
             connection.encrypted_access_token = encrypted_access_token
+            connection.granted_scopes = granted_scopes
             if encrypted_refresh_token is not None:
                 connection.encrypted_refresh_token = encrypted_refresh_token
             connection.token_expires_at = expires_at

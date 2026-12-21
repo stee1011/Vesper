@@ -213,6 +213,17 @@ class MessageAttachmentResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class DashboardConfirmationResponse(BaseModel):
+    id: str
+    name: str
+    description: str
+    portlet_count: int
+    charts: list[dict[str, str]] = Field(default_factory=list)
+    status: Literal["pending", "processing", "saved", "cancelled", "failed", "expired"]
+    expires_at: datetime
+    page_id: int | None = None
+
+
 class MessageResponse(BaseModel):
     id: int
     role: str
@@ -221,6 +232,7 @@ class MessageResponse(BaseModel):
     status: str
     created_at: datetime
     attachments: list[MessageAttachmentResponse] = Field(default_factory=list)
+    dashboard_confirmation: DashboardConfirmationResponse | None = None
 
     model_config = {"from_attributes": True}
 
@@ -291,6 +303,7 @@ class SettingsResponse(BaseModel):
     reasoning_effort: str
     theme: str
     local_browser_origins: list[str]
+    drizby_auto_approve_dashboards: bool
 
     model_config = {"from_attributes": True}
 
@@ -303,6 +316,7 @@ class SettingsUpdate(BaseModel):
     reasoning_effort: str | None = Field(default=None, pattern="^(low|medium|high)$")
     theme: str | None = Field(default=None, pattern="^(light|dark)$")
     local_browser_origins: list[str] | None = Field(default=None, max_length=20)
+    drizby_auto_approve_dashboards: bool | None = None
 
     @field_validator("local_browser_origins")
     @classmethod

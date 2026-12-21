@@ -1,8 +1,9 @@
 import asyncio
 import json
 import unittest
+from datetime import datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi import HTTPException, Response
@@ -19,16 +20,26 @@ from app.core.drizby_mcp import (
     _metadata_endpoint,
     openai_tools_from_mcp,
 )
-from app.models.database import Base, Conversation, DrizbyConnection, DrizbyOAuthState, User
+from app.models.database import (
+    Base,
+    Conversation,
+    DrizbyConnection,
+    DrizbyDashboardDraft,
+    DrizbyOAuthState,
+    Message,
+    User,
+    UserSettings,
+)
 from app.schemas.schemas import MessageCreate
 
 
 class FakeModelResponse:
     status_code = 200
 
-    def __init__(self, tool_call: bool, arguments=None):
+    def __init__(self, tool_call: bool, arguments=None, tool_name="drizby_query"):
         self.tool_call = tool_call
         self.arguments = arguments or {"query": "sales"}
+        self.tool_name = tool_name
 
     async def aread(self):
         return b""
@@ -43,7 +54,7 @@ class FakeModelResponse:
                             "id": "drizby-call",
                             "type": "function",
                             "function": {
-                                "name": "drizby_query",
+                                "name": self.tool_name,
                                 "arguments": json.dumps(self.arguments),
                             },
                         }]
@@ -74,10 +85,19 @@ class FakeStream:
 
 
 class FakeModelClient:
-    def __init__(self, repeat_tool_call=False, unique_tool_calls=False, **_):
+    def __init__(
+        self,
+        repeat_tool_call=False,
+        unique_tool_calls=False,
+        tool_name="drizby_query",
+        tool_arguments=None,
+        **_,
+    ):
         self.request_bodies = []
         self.repeat_tool_call = repeat_tool_call
         self.unique_tool_calls = unique_tool_calls
+        self.tool_name = tool_name
+        self.tool_arguments = tool_arguments
 
     async def __aenter__(self):
         return self
@@ -89,8 +109,12 @@ class FakeModelClient:
         self.request_bodies.append(kwargs["json"])
         call_index = len(self.request_bodies) - 1
         tool_call = self.repeat_tool_call or self.unique_tool_calls or call_index == 0
-        arguments = {"query": f"sales-{call_index}"} if self.unique_tool_calls else None
-        return FakeStream(FakeModelResponse(tool_call, arguments))
+        arguments = (
+            {"query": f"sales-{call_index}"}
+            if self.unique_tool_calls
+            else self.tool_arguments
+        )
+        return FakeStream(FakeModelResponse(tool_call, arguments, self.tool_name))
 
 
 class DrizbyIntegrationTests(unittest.TestCase):
@@ -158,6 +182,7 @@ class DrizbyIntegrationTests(unittest.TestCase):
                         "authorization_endpoint": "http://localhost:3461/oauth/authorize",
                         "token_endpoint": "http://localhost:3461/oauth/token",
                         "registration_endpoint": "http://localhost:3461/oauth/register",
+                        "scopes_supported": ["mcp:read", "dashboards:write"],
                     },
                 )
             if request.url.path == "/oauth/register":
@@ -170,6 +195,7 @@ class DrizbyIntegrationTests(unittest.TestCase):
                         "access_token": "access-secret",
                         "refresh_token": "refresh-secret",
                         "expires_in": 3600,
+                        "scope": "mcp:read dashboards:write",
                     },
                 )
             return httpx.Response(404)
@@ -193,7 +219,7 @@ class DrizbyIntegrationTests(unittest.TestCase):
                 )
             )
             auth_query = parse_qs(urlsplit(result["authorization_url"]).query)
-            self.assertEqual(auth_query["scope"], ["mcp:read"])
+            self.assertEqual(auth_query["scope"], ["mcp:read dashboards:write"])
             self.assertEqual(auth_query["code_challenge_method"], ["S256"])
             self.assertEqual(auth_query["client_id"], ["vesper-client"])
             state = auth_query["state"][0]
@@ -337,15 +363,33 @@ class DrizbyIntegrationTests(unittest.TestCase):
                 "http://drizby:3461",
             )
 
-    def run_chat_with_drizby_tool(self, model_client):
+    def run_chat_with_drizby_tool(
+        self,
+        model_client,
+        dashboard_write=False,
+        auto_approve=False,
+    ):
         conversation = Conversation(user_id=self.user.id)
         self.db.add(conversation)
+        self.last_conversation = conversation
+        if auto_approve:
+            self.db.add(
+                UserSettings(
+                    user_id=self.user.id,
+                    drizby_auto_approve_dashboards=True,
+                )
+            )
         self.db.add(
             DrizbyConnection(
                 user_id=self.user.id,
                 client_id="vesper-client",
                 encrypted_access_token="encrypted-access",
                 encrypted_refresh_token=None,
+                granted_scopes=(
+                    ["mcp:read", "dashboards:write"]
+                    if dashboard_write
+                    else ["mcp:read"]
+                ),
             )
         )
         self.db.commit()
@@ -368,12 +412,17 @@ class DrizbyIntegrationTests(unittest.TestCase):
             dispatched_arguments.append(arguments)
             return {"content": [{"type": "text", "text": "Three sales rows."}]}
 
+        save_dashboard = AsyncMock(
+            return_value={"id": 84, "name": "Sales overview"}
+        )
+
         async def run_chat():
             with (
                 patch.object(routes.settings, "nvidia_api_key", "test-key"),
                 patch.object(routes.httpx, "AsyncClient", return_value=model_client),
                 patch.object(routes, "list_user_tools", side_effect=list_tools),
                 patch.object(routes, "call_user_tool", side_effect=call_tool) as tool_call,
+                patch.object(routes, "create_user_dashboard", save_dashboard),
             ):
                 response = await routes.stream_message(
                     conversation.id,
@@ -387,6 +436,7 @@ class DrizbyIntegrationTests(unittest.TestCase):
                 return "".join(events)
 
         events = asyncio.run(run_chat())
+        self.last_dashboard_save = save_dashboard
         return events, dispatched_arguments
 
     def test_chat_exposes_and_dispatches_user_scoped_drizby_tools(self):
@@ -426,6 +476,150 @@ class DrizbyIntegrationTests(unittest.TestCase):
 
         self.assertEqual(len(dispatched_arguments), routes.MAX_TOOL_CALL_ROUNDS_PER_RESPONSE)
         self.assertIn("too many tool-call rounds", events)
+
+    def test_chat_prepares_dashboard_draft_without_saving_it(self):
+        model_client = FakeModelClient(
+            tool_name="drizby_create_dashboard",
+            tool_arguments={
+                "name": "Sales overview",
+                "description": "A concise sales dashboard",
+                "portlets": [{
+                    "title": "Revenue by region",
+                    "chart_type": "bar",
+                    "query": {"measures": ["Sales.revenue"], "dimensions": ["Sales.region"]},
+                }],
+            },
+        )
+        events, dispatched_arguments = self.run_chat_with_drizby_tool(
+            model_client,
+            dashboard_write=True,
+        )
+
+        draft = self.db.query(DrizbyDashboardDraft).one()
+        self.assertEqual(dispatched_arguments, [])
+        self.assertEqual(draft.status, "pending")
+        self.assertEqual(draft.name, "Sales overview")
+        self.assertEqual(len(draft.config["portlets"]), 1)
+        self.last_dashboard_save.assert_not_awaited()
+        self.assertIn("event: dashboard_confirmation", events)
+        self.assertIn(
+            "draft_pending_confirmation",
+            model_client.request_bodies[1]["messages"][-1]["content"],
+        )
+        self.assertIn("drizby_create_dashboard", [
+            tool["function"]["name"] for tool in model_client.request_bodies[0]["tools"]
+        ])
+        messages = routes.messages(
+            self.last_conversation.id,
+            self.db,
+            self.user,
+        )
+        assistant_message = next(message for message in messages if message["role"] == "assistant")
+        self.assertEqual(
+            assistant_message["dashboard_confirmation"]["id"],
+            draft.id,
+        )
+
+    def test_chat_auto_saves_dashboard_for_opted_in_user(self):
+        model_client = FakeModelClient(
+            tool_name="drizby_create_dashboard",
+            tool_arguments={
+                "name": "Sales overview",
+                "portlets": [{
+                    "title": "Revenue by region",
+                    "chart_type": "bar",
+                    "query": {"measures": ["Sales.revenue"], "dimensions": ["Sales.region"]},
+                }],
+            },
+        )
+        events, _ = self.run_chat_with_drizby_tool(
+            model_client,
+            dashboard_write=True,
+            auto_approve=True,
+        )
+
+        draft = self.db.query(DrizbyDashboardDraft).one()
+        self.last_dashboard_save.assert_awaited_once()
+        self.assertEqual(draft.status, "saved")
+        self.assertEqual(draft.drizby_page_id, 84)
+        self.assertIn('"status": "saved"', events)
+        self.assertIn(
+            "saved",
+            model_client.request_bodies[1]["messages"][-1]["content"],
+        )
+
+    def create_dashboard_draft(self, *, scopes):
+        conversation = Conversation(user_id=self.user.id)
+        self.db.add(conversation)
+        self.db.flush()
+        message = Message(
+            conversation_id=conversation.id,
+            role="assistant",
+            content="Dashboard draft",
+        )
+        self.db.add(message)
+        self.db.flush()
+        draft = DrizbyDashboardDraft(
+            id="4a48f631-d927-4cd7-9e67-f6eef52aa59d",
+            user_id=self.user.id,
+            conversation_id=conversation.id,
+            message_id=message.id,
+            name="Sales overview",
+            description="",
+            config={"portlets": [{"title": "Revenue", "chartType": "bar"}]},
+            status="pending",
+            expires_at=datetime.utcnow() + timedelta(minutes=15),
+        )
+        self.db.add(draft)
+        self.db.add(
+            DrizbyConnection(
+                user_id=self.user.id,
+                client_id="vesper-client",
+                encrypted_access_token="encrypted-access",
+                granted_scopes=scopes,
+            )
+        )
+        self.db.commit()
+        return draft
+
+    def test_dashboard_confirmation_rejects_read_only_scope(self):
+        draft = self.create_dashboard_draft(scopes=["mcp:read"])
+        create_dashboard = AsyncMock(return_value={"id": 42, "name": draft.name})
+
+        with patch.object(drizby_routes, "create_user_dashboard", create_dashboard):
+            with self.assertRaises(HTTPException) as error:
+                asyncio.run(
+                    drizby_routes.confirm_drizby_dashboard_draft(
+                        draft.id,
+                        self.db,
+                        self.user,
+                    )
+                )
+
+        self.assertEqual(error.exception.status_code, 403)
+        create_dashboard.assert_not_awaited()
+        self.assertEqual(self.db.get(DrizbyDashboardDraft, draft.id).status, "pending")
+
+    def test_dashboard_confirmation_saves_only_after_explicit_confirmation(self):
+        draft = self.create_dashboard_draft(
+            scopes=["mcp:read", "dashboards:write"]
+        )
+        create_dashboard = AsyncMock(
+            return_value={"id": 42, "name": draft.name}
+        )
+
+        with patch.object(drizby_routes, "create_user_dashboard", create_dashboard):
+            result = asyncio.run(
+                drizby_routes.confirm_drizby_dashboard_draft(
+                    draft.id,
+                    self.db,
+                    self.user,
+                )
+            )
+
+        create_dashboard.assert_awaited_once()
+        self.assertEqual(result["status"], "saved")
+        self.assertEqual(result["page_id"], 42)
 
 
 if __name__ == "__main__":
