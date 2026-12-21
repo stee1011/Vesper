@@ -319,6 +319,252 @@ To ask Vesper to create a dashboard based on Drizby's configured dataset, try: â
 
 With Docker Engine installed directly in WSL, the WSL distribution must remain running for its Docker daemon and containers to stay available. Run all Compose services, including Vesper and Drizby, through that same Ubuntu Docker Engine; Docker networks and volumes are not shared with Docker Desktop. Closing the distro or running `wsl --shutdown` stops the local app. Docker Desktop with WSL integration is recommended if you want the engine to be managed independently of an interactive WSL session.
 
+### Connect AdventureWorks to Drizby BI and build a dashboard
+
+The **Drizby BI** button opens a separate BI application. Database connections, schema files, cubes, and dashboards for this walkthrough are created in Drizby BI; they are not added to Vesper's SQLite database or the conversation-scoped **Drizby** Python workspace. Complete Drizby's first-run administrator setup before continuing.
+
+#### 1. Make PostgreSQL reachable from Drizby
+
+The database must be reachable from the Drizby container. If PostgreSQL runs in another container, `localhost` is not the right host: it refers to the current container. The standard connection URL is:
+
+```text
+postgresql://<username>:<URL-encoded-password>@<host>:5432/Adventureworks
+```
+
+For example, if the PostgreSQL container is attached to Drizby's Docker network with the alias `postgres`:
+
+```text
+postgresql://analytics_reader:<URL-encoded-password>@postgres:5432/Adventureworks
+```
+
+In the default Vesper Compose setup, Drizby is on a dedicated network. Find its actual name with `docker network ls`, then attach the database container and assign the `postgres` alias:
+
+```bash
+docker network connect --alias postgres <drizby-network-name> <postgres-container-name>
+```
+
+This manual network connection lasts only until the database container is recreated. For a durable setup, configure the database's Compose service to join Drizby's network. Do not publish PostgreSQL's port just to connect containers on the same Docker network. If PostgreSQL runs on the host instead, `host.docker.internal` may work; on native Linux or WSL Docker Engine, host-gateway configuration may be needed. Use a host that resolves and is reachable from inside Drizby.
+
+URL-encode special characters in the username or password (`@` becomes `%40`, `:` becomes `%3A`). Prefer a dedicated read-only database account with `USAGE` on the required schemas and `SELECT` on the required tables/views. Do not use a database superuser for routine dashboard queries. Keep passwords out of source control and use a stable `DRIZBY_ENCRYPTION_SECRET` in the Vesper root `.env` so Drizby can encrypt stored connection credentials across restarts.
+
+#### 2. Add and test the connection
+
+1. Open **Drizby BI** at `http://localhost:3461` and sign in as its administrator.
+2. Open **Connections** or the connection setup action in **Schema Editor**, then choose **Add Connection**.
+3. Select **PostgreSQL** and the **PostgreSQL (postgres.js)** provider.
+4. Name the connection (for example, `Adventureworks`) and enter the connection URL from step 1.
+5. Select **Test Connection**. Save only after the test succeeds.
+
+A successful connection test confirms that Drizby can reach the database; it does not pull a schema or create dashboard measures. Keep track of which connection is selected in later steps.
+
+#### 3. Pull and compile the schema
+
+1. Open **Schema Editor** and select the `Adventureworks` connection.
+2. Choose **Pull from DB** or **Pull Schema from Database**.
+3. Select the required tables from schemas such as `sales`, `production`, `person`, `humanresources`, and `purchasing`, then choose **Save Schema**.
+4. Select the newly saved schema file and choose **Compile**.
+
+Schema files are stored by Drizby against the selected connection; they are not automatically written to a local `.ts` file. Use the exact saved filename and exported table names shown in the editor. If a previous pull is missing schemas or has type errors, pull again with a Drizby build that supports the database's non-public PostgreSQL schemas and custom types; older saved files are not retroactively updated.
+
+Only import the tables needed for the analysis. Avoid exposing password, payment-card, or other sensitive columns through analytics cubes. Schema imports describe the database structure; they do not copy source data.
+
+#### 4. Create and compile the sales cube
+
+A schema is the physical table/column model. A **cube** is the semantic model that makes fields available to Drizby's analysis builder and dashboards. Create a cube definition for the same connection. In this example, replace `./schema-3` with the basename of the schema file you saved, and use the exact exported table variables from that file:
+
+```ts
+import { defineCube } from 'drizzle-cube/server'
+import type { QueryContext, BaseQueryDefinition, Cube } from 'drizzle-cube/server'
+import { salesorderheaderInSales, salesorderdetailInSales } from './schema-3'
+
+export const adventureWorksSalesCube = defineCube('AdventureWorksSales', {
+  title: 'AdventureWorks Sales',
+  description: 'Order revenue, volume, timing, and sales channel metrics.',
+
+  sql: (_ctx: QueryContext): BaseQueryDefinition => ({
+    from: salesorderheaderInSales,
+  }),
+
+  joins: {
+    AdventureWorksOrderLines: {
+      targetCube: 'AdventureWorksOrderLines',
+      relationship: 'hasMany',
+      on: [
+        {
+          source: salesorderheaderInSales.salesorderid,
+          target: salesorderdetailInSales.salesorderid,
+        },
+      ],
+    },
+  },
+
+  dimensions: {
+    salesOrderId: {
+      name: 'salesOrderId',
+      title: 'Sales Order ID',
+      type: 'number',
+      sql: salesorderheaderInSales.salesorderid,
+      primaryKey: true,
+    },
+    orderDate: {
+      name: 'orderDate',
+      title: 'Order Date',
+      type: 'time',
+      sql: salesorderheaderInSales.orderdate,
+    },
+    status: {
+      name: 'status',
+      title: 'Order Status',
+      type: 'number',
+      sql: salesorderheaderInSales.status,
+    },
+    onlineOrder: {
+      name: 'onlineOrder',
+      title: 'Online Order',
+      type: 'boolean',
+      sql: salesorderheaderInSales.onlineorderflag,
+    },
+    customerId: {
+      name: 'customerId',
+      title: 'Customer ID',
+      type: 'number',
+      sql: salesorderheaderInSales.customerid,
+    },
+    territoryId: {
+      name: 'territoryId',
+      title: 'Territory ID',
+      type: 'number',
+      sql: salesorderheaderInSales.territoryid,
+    },
+  },
+
+  measures: {
+    orderCount: {
+      name: 'orderCount',
+      title: 'Orders',
+      type: 'countDistinct',
+      sql: salesorderheaderInSales.salesorderid,
+    },
+    subtotalRevenue: {
+      name: 'subtotalRevenue',
+      title: 'Revenue (before tax and freight)',
+      type: 'sum',
+      sql: salesorderheaderInSales.subtotal,
+    },
+    averageOrderValue: {
+      name: 'averageOrderValue',
+      title: 'Average Order Subtotal',
+      type: 'avg',
+      sql: salesorderheaderInSales.subtotal,
+    },
+    taxTotal: {
+      name: 'taxTotal',
+      title: 'Tax',
+      type: 'sum',
+      sql: salesorderheaderInSales.taxamt,
+    },
+    freightTotal: {
+      name: 'freightTotal',
+      title: 'Freight',
+      type: 'sum',
+      sql: salesorderheaderInSales.freight,
+    },
+    totalDue: {
+      name: 'totalDue',
+      title: 'Total Due',
+      type: 'sum',
+      sql: salesorderheaderInSales.totaldue,
+    },
+  },
+}) as Cube
+```
+
+Save this cube and choose **Compile**. Fix any errors before using it. Common causes are importing the wrong schema filename, not selecting the referenced table during the schema pull, or using a property name that differs from the generated schema.
+
+#### 5. Add the related order-lines cube
+
+Create a second cube definition on the same connection. Its name must match the `targetCube` in the sales cube's `joins` section:
+
+```ts
+import { defineCube } from 'drizzle-cube/server'
+import type { QueryContext, BaseQueryDefinition, Cube } from 'drizzle-cube/server'
+import { salesorderdetailInSales } from './schema-3'
+
+export const adventureWorksOrderLinesCube = defineCube('AdventureWorksOrderLines', {
+  title: 'AdventureWorks Order Lines',
+  description: 'Products, quantities, and revenue for each sales order line.',
+
+  sql: (_ctx: QueryContext): BaseQueryDefinition => ({
+    from: salesorderdetailInSales,
+  }),
+
+  dimensions: {
+    salesOrderDetailId: {
+      name: 'salesOrderDetailId',
+      title: 'Sales Order Detail ID',
+      type: 'number',
+      sql: salesorderdetailInSales.salesorderdetailid,
+      primaryKey: true,
+    },
+    salesOrderId: {
+      name: 'salesOrderId',
+      title: 'Sales Order ID',
+      type: 'number',
+      sql: salesorderdetailInSales.salesorderid,
+    },
+    productId: {
+      name: 'productId',
+      title: 'Product ID',
+      type: 'number',
+      sql: salesorderdetailInSales.productid,
+    },
+  },
+
+  measures: {
+    lineCount: {
+      name: 'lineCount',
+      title: 'Order Lines',
+      type: 'countDistinct',
+      sql: salesorderdetailInSales.salesorderdetailid,
+    },
+    unitsSold: {
+      name: 'unitsSold',
+      title: 'Units Sold',
+      type: 'sum',
+      sql: salesorderdetailInSales.orderqty,
+    },
+    lineRevenue: {
+      name: 'lineRevenue',
+      title: 'Line Revenue',
+      type: 'sum',
+      sql: salesorderdetailInSales.linetotal,
+    },
+  },
+}) as Cube
+```
+
+Save and **Compile** the second cube too. The relationship lets analyses combine order-level and line-level fields. Be careful with aggregation grain: an order header appears once per order but can join to many detail rows. Do not sum header `subtotal` after joining to order lines, or order revenue will be double-counted. Use `lineRevenue` for line-level revenue and `subtotalRevenue` for order-header revenue.
+
+#### 6. Build and save a dashboard
+
+1. Open **Analysis Builder** or create a dashboard in Drizby BI.
+2. Select `AdventureWorksSales` for order-level measures such as **Orders**, **Revenue (before tax and freight)**, and **Average Order Subtotal**.
+3. Use **Order Date** for a time series and **Online Order**, **Territory ID**, or **Customer ID** for supported filters or groupings.
+4. Use `AdventureWorksOrderLines` for **Units Sold** and **Line Revenue**. Add product names or categories only after pulling the relevant tables and defining valid cube relationships.
+5. Save the analysis and add it to a dashboard.
+
+Compare totals with the source database after adding joins. The example exposes customer, territory, and product IDs; readable labels require pulling those dimension tables and modeling their relationships.
+
+#### Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| Connection test fails | Confirm the hostname resolves from Drizby, the port is reachable, and the connection URL uses the correct database and URL-encoded credentials. |
+| Connection succeeds but schema pull finds no tables | Check schema `USAGE` and table `SELECT` permissions, selected connection, and whether the Drizby build supports non-public PostgreSQL schemas. |
+| Cube import cannot find `./schema-3` | Replace it with the actual saved schema file basename, without `.ts`. |
+| Cube compilation reports an unknown column | Use the exact exported table variable and property name from the selected schema file. |
+| Revenue increases after adding the order-lines join | Do not sum header-level measures over a one-to-many join; use line-level measures for line analysis. |
+
 The backend container uses the Docker Engine socket to create isolated Python kernel containers and their private, network-disabled bridges. This grants the backend control over the local Docker Engine, so only run this Compose setup on a trusted machine and do not expose the Docker socket or Vesper to untrusted users. Kernel containers remain isolated from the internet; the backend joins each kernel's private bridge only to communicate with that kernel.
 
 The Playwright browser worker runs in its own resource-limited container and keeps a separate browser context for each conversation. It can visit public HTTP(S) pages, click controls, fill fields, take screenshots, generate PDFs, and download a file when explicitly requested. Browser downloads are limited to 128 MB and saved in that conversation's shared Python/R upload volume; the returned `/uploads/...` path is available to both kernels and the terminal, and the chat provides a download button. Python CSV/Excel uploads and browser downloads share a 128 MB total per-conversation storage cap. Downloaded files are untrusted data and are never executed automatically. By default, private/local destinations are blocked. Users can approve exact `http://localhost:<port>` origins in Settings; those approvals do not allow other LAN, intranet, or private-network destinations. The Compose browser worker maps approved loopback origins to the host using `host.docker.internal`. Python and R run in the same isolated kernel container; internet access is disabled by default, and the conversation owner can enable it from the Terminal tab, separately from browser origin approvals. WebSockets are disabled, and screenshots/PDFs have size limits. DNS is resolved again by Chromium after validation, so DNS rebinding remains a possible SSRF risk; this is not a hard network boundary. Keep Vesper on a trusted machine and use an egress proxy/network policy before exposing browser automation to untrusted users. The worker is reachable by the backend on the Compose network and is also bound to `127.0.0.1:8765` for local development; set `BROWSER_WORKER_PORT` (for PowerShell, `$env:BROWSER_WORKER_PORT = "8768"`) if that host port is occupied. This changes only the host mapping, not the backend's internal worker URL. Website automation is not a security scanner and should only be used on sites you are authorized to interact with.
