@@ -4,7 +4,7 @@ Vesper is a full-stack AI chat workstation built with React, TypeScript, FastAPI
 
 ## Product tour screenshots
 
-These screenshots were captured from the local application with synthetic demo data. They do not include saved credentials or real conversation content.
+These screenshots show Vesper workflows captured from the local application; no credentials are shown.
 
 <table>
   <tr>
@@ -28,6 +28,14 @@ These screenshots were captured from the local application with synthetic demo d
     <td><strong>Saved site credentials</strong><br><img src="./docs/screenshots/10-saved-credentials.png" width="480" alt="Saved site credential form with empty fields" /></td>
   </tr>
 </table>
+
+### AI-assisted data modeling
+
+Vesper can explain analytics concepts and render diagrams inline in chat, as in this star-schema example.
+
+<p align="center">
+  <img src="./docs/screenshots/11-ai-star-schema.png" width="760" alt="Vesper explains a sales star schema and displays a diagram connecting date, product, and store dimensions to a sales fact table" />
+</p>
 
 ## System architecture
 
